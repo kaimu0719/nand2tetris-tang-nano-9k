@@ -51,7 +51,7 @@ module Computer_tb();
     .io_out(io_out),
     .io_in(io_in),
     .keyboard(16'h0000),
-    .screen_raddr(13'b0),
+    .screen_raddr(12'b0),
     .screen_rdata()
   );
 

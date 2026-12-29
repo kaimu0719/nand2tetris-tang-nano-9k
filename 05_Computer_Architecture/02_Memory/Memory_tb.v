@@ -11,7 +11,7 @@ module Memory_tb();
     reg  [14:0] address  = 0;
     reg  [15:0] keyboard = 0;
     reg  [15:0] io_in    = 0;
-    reg  [12:0] screen_raddr = 0;
+    reg  [11:0] screen_raddr = 0;
 
     // Outputs
     wire        io_load;
@@ -54,6 +54,14 @@ module Memory_tb();
         input [14:0] addr;
         begin
             address = addr; load = 0;
+            @(posedge clk); #1;
+        end
+    endtask
+
+    task read_scr;
+        input [11:0] addr;
+        begin
+            screen_raddr = addr;
             @(posedge clk); #1;
         end
     endtask
@@ -115,22 +123,23 @@ module Memory_tb();
         io_in = 16'hCAFE;
         read_mem(15'h100F); check(out, 16'hCAFE, "IO read F");
 
-        // ---- 3. Screen read/write (0x4000-0x5FFF) ----
+        // ---- 3. Screen (0x4000-0x4FFF): CPU writes, display port reads ----
         write_mem(15'h4000, 16'hFFFF);
         write_mem(15'h4001, 16'hAAAA);
-        write_mem(15'h5FFE, 16'h5555);
-        write_mem(15'h5FFF, 16'h0F0F);
+        write_mem(15'h4064, 16'h1234);
+        write_mem(15'h4FFE, 16'h5555);
+        write_mem(15'h4FFF, 16'h0F0F);
+        write_mem(15'h5000, 16'hDEAD);  // unmapped: must not alias onto screen[0]
 
-        read_mem(15'h4000); check(out, 16'hFFFF, "SCR[0]");
-        read_mem(15'h4001); check(out, 16'hAAAA, "SCR[1]");
-        read_mem(15'h5FFE); check(out, 16'h5555, "SCR[8190]");
-        read_mem(15'h5FFF); check(out, 16'h0F0F, "SCR[8191]");
+        // Display-port read (screen_raddr → screen_rdata, 1 cycle)
+        read_scr(12'd0);    check(screen_rdata, 16'hFFFF, "SCR0");
+        read_scr(12'd1);    check(screen_rdata, 16'hAAAA, "SCR1");
+        read_scr(12'd100);  check(screen_rdata, 16'h1234, "SCR100");
+        read_scr(12'd4094); check(screen_rdata, 16'h5555, "SCR4094");
+        read_scr(12'd4095); check(screen_rdata, 16'h0F0F, "SCR4095");
 
-        // Screen display-port read (screen_raddr → screen_rdata)
-        write_mem(15'h4064, 16'h1234);  // screen[100]
-        screen_raddr = 13'd100;
-        @(posedge clk); #1;
-        check(screen_rdata, 16'h1234, "SCR_RDATA");
+        // The CPU cannot read the screen back (SDP BSRAM): always 0
+        read_mem(15'h4000); check(out, 16'h0000, "SCR CPU");
 
         // ---- 4. Keyboard read (0x6000) ----
         keyboard = 16'h0041;  // 'A'

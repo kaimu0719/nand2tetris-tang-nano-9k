@@ -19,8 +19,8 @@ module Computer #(
   parameter ROM_FILE = "",
   parameter RAM_DEPTH = 4096,
   parameter RAM_ADDR_BITS = 12,
-  parameter SCR_DEPTH = 8192,
-  parameter SCR_ADDR_BITS = 13
+  parameter SCR_DEPTH = 4096,
+  parameter SCR_ADDR_BITS = 12
 )(
   input clk,
   input reset,
@@ -39,12 +39,27 @@ module Computer #(
   output [15:0] screen_rdata
 );
 
+  // --- 2フェーズ制御 ---
+  // phase=0: fetch（stall=1）  PC・レジスタを固定したまま ROM と Memory が読み出す
+  // phase=1: execute（stall=0）instruction と inM が確定したので CPU が実行する
+  reg phase;
+  always @(posedge clk) begin
+    if (reset) phase <= 1'b0;
+    else       phase <= ~phase;
+  end
+  wire stall = ~phase;
+
   // --- ROM (Instruction Memory) ---
+  (* ram_style = "block" *)
   reg [15:0] rom [0:4095];
   initial if (ROM_FILE != "") $readmemb(ROM_FILE, rom);
 
   wire [14:0] pc;
-  wire [15:0] instruction = rom[pc[11:0]];  // 12-bit ROM address
+
+  reg [15:0] instruction;
+  always @(posedge clk) begin
+    instruction <= rom[pc[11:0]];
+  end
 
   // --- CPU ---
   wire [15:0] inM;
@@ -57,6 +72,7 @@ module Computer #(
     .inM(inM),
     .instruction(instruction),
     .reset(reset),
+    .stall(stall),
     .outM(outM),
     .writeM(writeM),
     .addressM(addressM),

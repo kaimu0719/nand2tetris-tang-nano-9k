@@ -2,10 +2,11 @@
 module CPU_tb();
 
 	// IN,OUT
-	reg clk=1;
+	reg clk=0;
     reg [15:0] inM=0;
    	reg [15:0] instruction=0;
 	reg reset=1;
+	reg stall=0;
     wire [15:0] outM;
     wire writeM;
     wire [15:0] addressM;
@@ -17,6 +18,7 @@ module CPU_tb();
 		.inM(inM),
 		.instruction(instruction),
 		.reset(reset),
+		.stall(stall),
 		.outM(outM),
 		.writeM(writeM),
 		.addressM(addressM),
@@ -30,6 +32,7 @@ module CPU_tb();
 	always @(posedge clk) begin
 		inM <= $random;
 		reset <= (n<=10) || ((n>20) && (n<40));
+		stall <= $random;
 		// Only legal Hack instructions: A (0xxx...) or C (111x...)
 		begin : gen
 			reg [15:0] r;
@@ -56,20 +59,22 @@ module CPU_tb();
 	assign ng = out_cmp[15];
 	assign jmp = comp && ((ng&&instruction[2])||(zr&&instruction[1])||(~(ng|zr)&&instruction[0]));
 	always @(posedge clk) begin
-		addressM_cmp <= comp?(instruction[5]?out_cmp:addressM_cmp) : instruction;
-		regD <= comp?(instruction[4]?out_cmp:regD) : regD;
-		pc_cmp <= reset?0 : (jmp?addressM_cmp:pc_cmp+1);
+		// While stalled, A, D and PC hold (reset still clears PC)
+		if (!stall) addressM_cmp <= comp?(instruction[5]?out_cmp:addressM_cmp) : instruction;
+		if (!stall) regD <= comp?(instruction[4]?out_cmp:regD) : regD;
+		pc_cmp <= reset?0 : (stall?pc_cmp:(jmp?addressM_cmp:pc_cmp+1));
 	end
 	wire writeM_cmp;
-	assign writeM_cmp = comp?instruction[3]:0;
+	assign writeM_cmp = (comp && !stall)?instruction[3]:0;
 	
 	reg fail = 0;
 	task check;
 		// pc and addressM are 15 bits wide in the CPU
+		// !== so that X/Z counts as a mismatch
 		#1
-		if ((pc[14:0] != pc_cmp[14:0]) || (addressM[14:0] != addressM_cmp[14:0]) || (outM != out_cmp) || (writeM != writeM_cmp)) 
+		if ((pc[14:0] !== pc_cmp[14:0]) || (addressM[14:0] !== addressM_cmp[14:0]) || (outM !== out_cmp) || (writeM !== writeM_cmp)) 
 			begin
-				$display("FAIL: clk=%1b, inM=%16b, instruction=%16b, reset=%1b, outM=%16b, writeM=%1b, addressM=%16b, pc=%16b",clk,inM,instruction,reset,outM,writeM,addressM,pc);
+				$display("FAIL: clk=%1b, inM=%16b, instruction=%16b, reset=%1b, stall=%1b, outM=%16b, writeM=%1b, addressM=%16b, pc=%16b",clk,inM,instruction,reset,stall,outM,writeM,addressM,pc);
 				fail=1;
 			end
 	endtask

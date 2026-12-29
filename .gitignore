@@ -1,0 +1,7 @@
+*.json
+*.fs
+*.out
+*.vcd
+*.hack
+yosys.log
+.DS_Store
