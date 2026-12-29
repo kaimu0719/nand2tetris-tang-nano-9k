@@ -1,6 +1,9 @@
 `timescale 10ns/1ns
 `default_nettype none
 
+/**
+ * UartTX_tb: 1バイトの波形、連続送信、バッファが埋まったときの動作を確認する
+ */
 module UartTX_tb();
 
     // シミュレーション用に BAUD_DIV を小さくする（実機は234）
@@ -12,7 +15,7 @@ module UartTX_tb();
     wire        TX;
     wire [15:0] out;
 
-    always #0.5 clk = ~clk;
+    always #1 clk = ~clk;
 
     UartTX #(.BAUD_DIV(BAUD_DIV)) dut(
         .clk(clk),
@@ -22,54 +25,62 @@ module UartTX_tb();
         .out(out)
     );
 
-    reg fail = 0;
+    integer fail = 0;
+    integer i;
 
-    // 1バイト送信して TX ビット列と busy 信号を検証する
-    //
-    // 送信順: start(0), D0, D1, D2, D3, D4, D5, D6, D7, stop(1)
-    // expected = {stop=1, D7..D0, start=0} → expected[0]=start, [1]=D0, ..., [9]=stop
-    //
-    // タイミング:
-    //   load=1 を1クロック入力後、2クロック待つと TX がスタートビットに変わる。
-    //   以降 BAUD_DIV クロックごとに次のビットに進む。
-    task send_and_check;
+    // load を1クロックだけ入力する（信号は立ち下がりで変える）
+    task write;
         input [7:0] data;
-        reg [9:0] expected;
-        integer i;
         begin
-            expected = {1'b1, data[7:0], 1'b0};
-
-            // load を1クロック入力
-            in   = {8'b0, data};
-            load = 1;
-            @(posedge clk); #1;
+            in = {8'b0, data}; load = 1;
+            @(negedge clk);
             load = 0;
+        end
+    endtask
 
-            // 2クロック後に TX = スタートビット、busy = 1
-            repeat(2) @(posedge clk); #1;
-            if (out[15] !== 1'b1) begin
-                $display("FAIL [busy]: data=0x%02x busy not set", data);
-                fail = 1;
-            end
+    task check_full;
+        input expected;
+        if (out !== {expected, 15'b0}) begin
+            $display("FAIL [out]: got=%h expected bit15=%b", out, expected);
+            fail = fail + 1;
+        end
+    endtask
 
-            // 各ビットを1ビット周期(BAUD_DIV)ごとにサンプリング
-            for (i = 0; i < 10; i = i + 1) begin
-                if (TX !== expected[i]) begin
+    // 現在のクロックから始まる10ビットを、全クロックで照合する
+    // 送信順: start(0), D0..D7, stop(1)
+    task check_frame;
+        input [7:0] data;
+        reg   [9:0] expected;
+        begin
+            expected = {1'b1, data, 1'b0};
+            for (i = 0; i < 10 * BAUD_DIV; i = i + 1) begin
+                if (TX !== expected[i / BAUD_DIV]) begin
                     $display("FAIL [bit%0d]: data=0x%02x got=%b expected=%b",
-                             i, data, TX, expected[i]);
-                    fail = 1;
+                             i / BAUD_DIV, data, TX, expected[i / BAUD_DIV]);
+                    fail = fail + 1;
                 end
-                if (i < 9) begin
-                    repeat(BAUD_DIV) @(posedge clk); #1;
-                end
+                @(negedge clk);
             end
+        end
+    endtask
 
-            // ストップビット送信完了後、busy = 0 を確認
-            repeat(BAUD_DIV) @(posedge clk); #1;
-            if (out[15] !== 1'b0) begin
-                $display("FAIL [busy]: data=0x%02x busy not cleared", data);
-                fail = 1;
-            end
+    task check_idle;
+        repeat (3 * BAUD_DIV) begin
+            if (TX !== 1'b1) begin $display("FAIL [idle]: TX is low"); fail = fail + 1; end
+            @(negedge clk);
+        end
+    endtask
+
+    // 1バイトだけ送る
+    task send_one;
+        input [7:0] data;
+        begin
+            check_full(0);
+            write(data);
+            @(negedge clk);     // バッファ → シフトレジスタ
+            check_full(0);      // 送信中でも次を受け取れる
+            check_frame(data);
+            check_idle();
         end
     endtask
 
@@ -80,12 +91,39 @@ module UartTX_tb();
         $display("------------------------");
         $display("Testbench: UartTX");
 
-        send_and_check(8'h41); // 'A' = 01000001
-        send_and_check(8'h69); // 'i' = 01101001
-        send_and_check(8'hFF); // 全ビット1
-        send_and_check(8'h00); // 全ビット0
-        send_and_check(8'h55); // 01010101（交互）
-        send_and_check(8'hAA); // 10101010（交互）
+        @(negedge clk);
+        check_idle();
+        send_one(8'h41);
+        send_one(8'h69);
+        send_one(8'hFF);
+        send_one(8'h00);
+        send_one(8'h55);
+        send_one(8'hAA);
+
+        // 送信中に次を予約すると、隙間なく続けて送られる。
+        // バッファが埋まっている間の書き込み（0xEE）は無視される。
+        write(8'h12);
+        @(negedge clk);
+        fork
+            begin
+                check_frame(8'h12);
+                check_frame(8'h34);
+                check_frame(8'h56);
+                check_idle();
+            end
+            begin
+                repeat (5) @(negedge clk);
+                write(8'h34);
+                check_full(1);
+                write(8'hEE);
+                check_full(1);
+                wait (out[15] === 1'b0);
+                @(negedge clk);
+                write(8'h56);
+                check_full(1);
+            end
+        join
+        check_full(0);
 
         if (fail == 0) $display("passed");
         $display("------------------------");
