@@ -1,178 +1,121 @@
 `timescale 10ns/1ns
 `default_nettype none
+`include "../../06_IO_Devices/ILI9341_model.v"
 
 /**
- * LCD_tb: ILI9341 ドライバの結合テストベンチ
+ * LCD_tb: ILI9341 ドライバのテストベンチ
  *
- * - SIM=1, ピクセルバイト数を 8（=4 ピクセル）に縮めて高速化
- * - SCK の立ち上がりエッジで MOSI をサンプリングし、バイト列を採取
- * - 期待バイト列（初期化＋描画）と比較
- * - lcd_rst の Low→High 遷移を検出
- * - SPI Mode 0（SCK アイドル Low）の検証
+ * - 乱数で埋めた画面メモリを表示させ、パネルモデルに届いた全画素を照合する
+ * - 1画面目の途中以降に画面メモリを書き換え、2画面目に反映されることを確認する
+ * - 初期化シーケンス、リセットパルス、SPI の違反がないことを確認する
  */
 module LCD_tb();
 
     reg         clk   = 0;
     reg         rst_n = 0;
-    wire        lcd_sck;
-    wire        lcd_mosi;
-    wire        lcd_dc;
-    wire        lcd_rst;
-    wire        lcd_cs;
-    wire        done;
+    wire        lcd_sck, lcd_mosi, lcd_dc, lcd_rst, lcd_cs, done;
+    wire [11:0] screen_raddr;
+    reg  [15:0] screen_rdata;
 
-    always #1 clk = ~clk;  // 周期 = 2 (= clk 27MHz 相当)
+    always #1 clk = ~clk;
 
-    localparam [17:0] TEST_PIXEL_BYTES = 18'd8;   // 4 ピクセル分
-    localparam        N_ROM_BYTES      = 18;
-    localparam        N_TOTAL          = N_ROM_BYTES + TEST_PIXEL_BYTES;
-
-    LCD #(
-        .SIM(1),
-        .TOTAL_PIXEL_BYTES(TEST_PIXEL_BYTES)
-    ) dut (
+    LCD #(.SIM(1)) dut (
         .clk(clk), .rst_n(rst_n),
         .lcd_sck(lcd_sck), .lcd_mosi(lcd_mosi),
         .lcd_dc(lcd_dc), .lcd_rst(lcd_rst), .lcd_cs(lcd_cs),
-        .done(done)
+        .done(done),
+        .screen_raddr(screen_raddr), .screen_rdata(screen_rdata)
     );
 
-    // ----- SCK 立ち上がりエッジで MOSI をサンプリング -----
-    reg       sck_prev   = 1'b0;
-    reg [7:0] byte_buf   = 8'd0;
-    reg [3:0] bit_count  = 4'd0;
-    reg       capt_dc    = 1'b0;
-    reg [8:0] captured [0:255]; // [8]=DC, [7:0]=byte
-    integer   capt_idx   = 0;
+    ILI9341_model panel(
+        .sck(lcd_sck), .mosi(lcd_mosi), .dc(lcd_dc), .rst(lcd_rst), .cs(lcd_cs)
+    );
 
-    // SPI Mode 0 の SCK アイドル Low チェック
-    reg sck_idle_violation = 1'b0;
+    // ----- 画面メモリ（Memory.v と同じ同期読み出し） -----
+    reg [15:0] screen [0:4095];
+    always @(posedge clk) screen_rdata <= screen[screen_raddr];
 
-    always @(posedge clk) begin
-        sck_prev <= lcd_sck;
+    integer i, x, y;
+    integer fail = 0;
+    reg [15:0] word, expected;
 
-        // CS=High 中に SCK=High なら Mode 0 違反
-        if (lcd_cs && lcd_sck) sck_idle_violation <= 1'b1;
+    task fill_random;
+        for (i = 0; i < 4096; i = i + 1) screen[i] = $random;
+    endtask
 
-        if (!lcd_cs) begin
-            if (lcd_sck && !sck_prev) begin
-                // 立ち上がりエッジ
-                if (bit_count == 4'd0) capt_dc <= lcd_dc;
-                byte_buf <= {byte_buf[6:0], lcd_mosi};
-                if (bit_count == 4'd7) begin
-                    captured[capt_idx] <= {capt_dc, byte_buf[6:0], lcd_mosi};
-                    capt_idx           <= capt_idx + 1;
-                    bit_count          <= 4'd0;
-                end else begin
-                    bit_count <= bit_count + 4'd1;
+    // 先頭 rows 行の画素を画面メモリと照合する
+    task check_image;
+        input integer rows;
+        for (y = 0; y < rows; y = y + 1)
+            for (x = 0; x < 240; x = x + 1) begin
+                word     = (y < 256) ? screen[y * 16 + x / 16] : 16'h0000;
+                expected = word[x % 16] ? 16'h0000 : 16'hFFFF;
+                if (panel.gram[y * 240 + x] !== expected) begin
+                    if (fail < 10)
+                        $display("FAIL [pixel x=%0d y=%0d]: expected=%04h got=%04h",
+                                 x, y, expected, panel.gram[y * 240 + x]);
+                    fail = fail + 1;
                 end
             end
-        end else begin
-            bit_count <= 4'd0;
-        end
-    end
+    endtask
 
-    // ----- lcd_rst パルス監視 -----
-    reg rst_low_seen     = 1'b0;
-    reg rst_back_to_high = 1'b0;
-    always @(posedge clk) begin
-        if (!lcd_rst)                  rst_low_seen     <= 1'b1;
-        if (rst_low_seen && lcd_rst)   rst_back_to_high <= 1'b1;
-    end
-
-    // ----- 期待バイト列 -----
-    reg [8:0] expected [0:N_TOTAL-1];
-    integer   k;
-    integer   fail = 0;
-
+    // ----- 初期化シーケンス（SWRESET .. RAMWR） -----
+    reg [8:0] init_seq [0:17];
     initial begin
-        // 初期化シーケンス
-        expected[ 0] = {1'b0, 8'h01}; // SWRESET
-        expected[ 1] = {1'b0, 8'h11}; // SLPOUT
-        expected[ 2] = {1'b0, 8'h3A}; // COLMOD
-        expected[ 3] = {1'b1, 8'h55};
-        expected[ 4] = {1'b0, 8'h36}; // MADCTL
-        expected[ 5] = {1'b1, 8'h48};
-        expected[ 6] = {1'b0, 8'h29}; // DISPON
-        // 描画シーケンス
-        expected[ 7] = {1'b0, 8'h2A}; // CASET
-        expected[ 8] = {1'b1, 8'h00};
-        expected[ 9] = {1'b1, 8'h00};
-        expected[10] = {1'b1, 8'h00};
-        expected[11] = {1'b1, 8'hEF};
-        expected[12] = {1'b0, 8'h2B}; // PASET
-        expected[13] = {1'b1, 8'h00};
-        expected[14] = {1'b1, 8'h00};
-        expected[15] = {1'b1, 8'h01};
-        expected[16] = {1'b1, 8'h3F};
-        expected[17] = {1'b0, 8'h2C}; // RAMWR
-        // ピクセル: 0xF8, 0x00 を交互に
-        for (k = 0; k < TEST_PIXEL_BYTES; k = k + 1) begin
-            expected[N_ROM_BYTES + k] = {1'b1, (k[0] ? 8'h00 : 8'hF8)};
-        end
+        init_seq[ 0] = 9'h001; init_seq[ 1] = 9'h011;                         // SWRESET, SLPOUT
+        init_seq[ 2] = 9'h03A; init_seq[ 3] = 9'h155;                         // COLMOD 16bpp
+        init_seq[ 4] = 9'h036; init_seq[ 5] = 9'h148; init_seq[ 6] = 9'h029;  // MADCTL, DISPON
+        init_seq[ 7] = 9'h02A; init_seq[ 8] = 9'h100; init_seq[ 9] = 9'h100;  // CASET 0..239
+        init_seq[10] = 9'h100; init_seq[11] = 9'h1EF;
+        init_seq[12] = 9'h02B; init_seq[13] = 9'h100; init_seq[14] = 9'h100;  // PASET 0..319
+        init_seq[15] = 9'h101; init_seq[16] = 9'h13F;
+        init_seq[17] = 9'h02C;                                                // RAMWR
     end
+
+    reg rst_low_seen = 0;
+    always @(negedge lcd_rst) rst_low_seen = 1;
 
     initial begin
         $dumpfile("LCD_tb.vcd");
         $dumpvars(0, LCD_tb);
-
         $display("------------------------");
         $display("Testbench: LCD (ILI9341 driver)");
 
-        // リセット解除
+        fill_random();
         #10 rst_n = 1;
 
-        // done 待ち
-        wait (done == 1'b1);
+        // 波形は初期化と最初の数行だけ残す（全画面だと巨大になるため）
+        wait (panel.n_pixels == 500);
+        $dumpoff;
 
-        // 数サイクル待って残処理を流す
-        repeat (10) @(posedge clk);
-
-        $display("Captured %0d bytes (expected %0d)", capt_idx, N_TOTAL);
-
-        // バイト総数チェック
-        if (capt_idx !== N_TOTAL) begin
-            $display("FAIL [count]: expected=%0d got=%0d", N_TOTAL, capt_idx);
-            fail = 1;
-        end
-
-        // バイト列比較
-        for (k = 0; k < N_TOTAL; k = k + 1) begin
-            if (k < capt_idx) begin
-                if (captured[k] !== expected[k]) begin
-                    $display("FAIL [byte %0d]: expected DC=%b 0x%02h  got DC=%b 0x%02h",
-                             k,
-                             expected[k][8], expected[k][7:0],
-                             captured[k][8], captured[k][7:0]);
-                    fail = 1;
-                end
+        // 1画面目
+        wait (panel.frames == 1);
+        if (done !== 1'b0) begin $display("FAIL [done]: high too early"); fail = fail + 1; end
+        check_image(320);
+        for (i = 0; i < 18; i = i + 1)
+            if (panel.log[i] !== init_seq[i]) begin
+                $display("FAIL [init byte %0d]: expected=%03h got=%03h", i, init_seq[i], panel.log[i]);
+                fail = fail + 1;
             end
-        end
 
-        // RESET パルスチェック
-        if (!rst_low_seen) begin
-            $display("FAIL [reset]: lcd_rst Low not observed");
-            fail = 1;
-        end
-        if (!rst_back_to_high) begin
-            $display("FAIL [reset]: lcd_rst did not return High");
-            fail = 1;
-        end
+        // 2画面目: 書き換えた内容が反映される
+        fill_random();
+        wait (panel.n_pixels == 240 * 40);
+        if (done !== 1'b1) begin $display("FAIL [done]: not high after frame 1"); fail = fail + 1; end
+        check_image(40);
 
-        // SCK アイドルチェック
-        if (sck_idle_violation) begin
-            $display("FAIL [SPI mode0]: SCK was High while CS=High");
-            fail = 1;
-        end
+        if (!rst_low_seen || !lcd_rst) begin $display("FAIL [reset pulse]"); fail = fail + 1; end
+        if (panel.error) begin $display("FAIL [SPI protocol]"); fail = fail + 1; end
 
         if (fail == 0) $display("passed");
+        else           $display("%0d failures", fail);
         $display("------------------------");
         $finish;
     end
 
     // タイムアウトガード
     initial begin
-        #2_000_000;
+        #20_000_000;
         $display("FAIL [timeout]");
         $finish;
     end

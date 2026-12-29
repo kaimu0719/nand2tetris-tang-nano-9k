@@ -1,8 +1,16 @@
 /**
  * LCD: ILI9341 ドライバ（MSP2807 / Tang Nano 9K）
  *
- * 27 MHz システムクロックから 4-line SPI で MSP2807（ILI9341）を制御し、
- * 240×320 ピクセルを赤色（RGB565: 0xF800）で塗りつぶす。
+ * 27 MHz システムクロックから 4-line SPI で MSP2807（ILI9341, 240×320）を制御し、
+ * Hack の画面メモリ（256×256, 1bpp）を白黒で表示し続ける。
+ *
+ * 画面メモリの読み出し（同期読み出し、1サイクル遅延）:
+ *   screen_raddr = {y[7:0], x[7:4]}（1行16ワード）
+ *   screen_rdata の bit x[3:0] がその画素（bit0 が左端、1=黒、0=白）
+ * LCD の幅は 240 なので右端16列は表示されず、y=256..319 は白で埋める。
+ *
+ * 1画面描き終えるたびに CASET から送り直し、次の画面を描く（約5画面/秒）。
+ * done は最初の1画面を描き終えると 1 になり、以後 1 のまま。
  *
  * SPI Mode 0（CPOL=0, CPHA=0）/ MSB ファースト / 8bit ずつ送信
  * SCK = clk / 4 = 6.75 MHz（ILI9341 書き込み上限 10 MHz 内に収める）
@@ -13,13 +21,11 @@
  *
  * SIM=1 にすると待機時間（RESET, SWRESET, SLPOUT 後の待機）を
  * 短縮してシミュレーションを高速化する。
- * TOTAL_PIXEL_BYTES を縮めるとピクセル送信数も削減できる。
  */
 `default_nettype none
 
 module LCD #(
-    parameter        SIM               = 0,
-    parameter [17:0] TOTAL_PIXEL_BYTES = 18'd153_600  // 240×320×2
+    parameter SIM = 0
 ) (
     input  wire clk,        // 27 MHz
     input  wire rst_n,      // 非同期アクティブ Low リセット
@@ -28,7 +34,11 @@ module LCD #(
     output reg  lcd_dc,
     output reg  lcd_rst,
     output reg  lcd_cs,
-    output wire done        // 全画面描画完了で 1
+    output reg  done,       // 最初の1画面の描画完了で 1
+
+    // 画面メモリの読み出しポート
+    output wire [11:0] screen_raddr,
+    input  wire [15:0] screen_rdata
 );
 
     // ===== タイミング定数（27 MHz 基準） =====
@@ -43,6 +53,7 @@ module LCD #(
     // [8]    = DC (0:コマンド, 1:データ)
     // [7:0]  = 送信バイト
     localparam ROM_DEPTH = 18;
+    localparam [4:0] ROM_FRAME_START = 5'd7; // CASET（2画面目以降はここから）
     reg [10:0] cmd_rom [0:ROM_DEPTH-1];
 
     initial begin
@@ -74,15 +85,26 @@ module LCD #(
     localparam [3:0] S_ROM_BUSY   = 4'd4;
     localparam [3:0] S_ROM_WAIT   = 4'd5;
     localparam [3:0] S_ROM_NEXT   = 4'd6;
-    localparam [3:0] S_PIXEL_LOAD = 4'd7;
-    localparam [3:0] S_PIXEL_BUSY = 4'd8;
-    localparam [3:0] S_DONE       = 4'd9;
+    localparam [3:0] S_PIXEL_READ = 4'd7;  // 画面メモリの読み出し待ち
+    localparam [3:0] S_PIXEL_LOAD = 4'd8;
+    localparam [3:0] S_PIXEL_BUSY = 4'd9;
 
     reg [3:0]  state;
     reg [4:0]  rom_idx;
     reg [21:0] wait_cnt;
     reg [21:0] wait_target;
-    reg [17:0] pixel_byte_cnt;
+
+    // ===== 描画位置と画素 =====
+    localparam [7:0] X_LAST = 8'd239;
+    localparam [8:0] Y_LAST = 9'd319;
+
+    reg [7:0] x;
+    reg [8:0] y;
+    reg       low_byte;     // 0=上位バイト, 1=下位バイト
+    reg       black;        // 送信中の画素の色（上位・下位で同じ値を使う）
+
+    assign screen_raddr = {y[7:0], x[7:4]};
+    wire pixel_black = !y[8] && screen_rdata[x[3:0]]; // y>=256 は白
 
     // ===== 下位 FSM（1バイト SPI 送信） =====
     localparam [1:0] B_IDLE     = 2'd0;
@@ -95,8 +117,6 @@ module LCD #(
     reg [4:0] bit_phase;      // 0..31 (8bit × 4cyc/bit)
     reg [7:0] shift;
 
-    assign done = (state == S_DONE);
-
     // ----- トップレベル FSM -----
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -104,7 +124,11 @@ module LCD #(
             rom_idx        <= 5'd0;
             wait_cnt       <= 22'd0;
             wait_target    <= 22'd0;
-            pixel_byte_cnt <= 18'd0;
+            x              <= 8'd0;
+            y              <= 9'd0;
+            low_byte       <= 1'b0;
+            black          <= 1'b0;
+            done           <= 1'b0;
             byte_start     <= 1'b0;
             byte_data      <= 8'd0;
             lcd_rst        <= 1'b1;
@@ -183,36 +207,53 @@ module LCD #(
                 S_ROM_NEXT: begin
                     if (rom_idx == ROM_DEPTH - 1) begin
                         // RAMWR を送り終えた → ピクセルフェーズへ
-                        pixel_byte_cnt <= 18'd0;
-                        state          <= S_PIXEL_LOAD;
+                        x        <= 8'd0;
+                        y        <= 9'd0;
+                        low_byte <= 1'b0;
+                        state    <= S_PIXEL_READ;
                     end else begin
                         rom_idx <= rom_idx + 5'd1;
                         state   <= S_ROM_LOAD;
                     end
                 end
 
+                S_PIXEL_READ: begin
+                    // screen_raddr は確定済み。次のサイクルで screen_rdata が有効になる
+                    state <= S_PIXEL_LOAD;
+                end
+
                 S_PIXEL_LOAD: begin
-                    lcd_dc     <= 1'b1;
-                    // 0xF800 を 上位→下位 の順で送る（偶数=0xF8, 奇数=0x00）
-                    byte_data  <= pixel_byte_cnt[0] ? 8'h00 : 8'hF8;
+                    lcd_dc <= 1'b1;
+                    // 白=0xFFFF, 黒=0x0000 なので上位・下位バイトは同じ値。
+                    // 途中で CPU が書き換えても色が混ざらないよう、上位の送信時に色を決める
+                    if (!low_byte) begin
+                        black     <= pixel_black;
+                        byte_data <= {8{~pixel_black}};
+                    end else begin
+                        byte_data <= {8{~black}};
+                    end
                     byte_start <= 1'b1;
                     state      <= S_PIXEL_BUSY;
                 end
 
                 S_PIXEL_BUSY: begin
                     if (bstate == B_DONE_S) begin
-                        if (pixel_byte_cnt == TOTAL_PIXEL_BYTES - 18'd1) begin
-                            lcd_cs <= 1'b1;             // 全送信完了 → CS=High
-                            state  <= S_DONE;
-                        end else begin
-                            pixel_byte_cnt <= pixel_byte_cnt + 18'd1;
-                            state          <= S_PIXEL_LOAD;
+                        low_byte <= ~low_byte;
+                        state    <= S_PIXEL_READ;
+                        if (low_byte) begin
+                            if (x != X_LAST) begin
+                                x <= x + 8'd1;
+                            end else if (y != Y_LAST) begin
+                                x <= 8'd0;
+                                y <= y + 9'd1;
+                            end else begin
+                                // 1画面完了 → 書き込み位置を先頭に戻して描き直す
+                                done    <= 1'b1;
+                                rom_idx <= ROM_FRAME_START;
+                                state   <= S_ROM_LOAD;
+                            end
                         end
                     end
-                end
-
-                S_DONE: begin
-                    lcd_cs <= 1'b1;
                 end
 
                 default: state <= S_BOOT;
