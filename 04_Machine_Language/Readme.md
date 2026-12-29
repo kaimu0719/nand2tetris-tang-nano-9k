@@ -35,6 +35,11 @@ Verifies the result and shows pass/fail via LED:
 | 10  | Correct result |
 | 11  | Wrong result   |
 
+### screen.asm
+
+Draws a staircase on the 256x256 screen (16 words per row) and sets `LED` to 1 when finished.
+Run it on the LCD with `make screen` in `06_IO_Devices/05_Computer`.
+
 ## Build & Simulate
 
 ```bash
