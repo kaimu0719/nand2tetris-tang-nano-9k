@@ -31,3 +31,5 @@
 `include "../../05_Computer_Architecture/Computer.v"
 
 `include "../../06_IO_Devices/LCD.v"
+`include "../../06_IO_Devices/UartTX.v"
+`include "../../06_IO_Devices/UartRX.v"

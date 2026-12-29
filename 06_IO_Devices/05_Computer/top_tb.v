@@ -18,6 +18,7 @@ module top_tb();
 
     top #(.ROM_FILE("screen.hack"), .SIM(1)) dut (
         .clk(clk), .rst_n(rst_n), .btn(1'b1), .led(led),
+        .uart_tx(), .uart_rx(1'b1),
         .lcd_sck(lcd_sck), .lcd_mosi(lcd_mosi),
         .lcd_dc(lcd_dc), .lcd_rst(lcd_rst), .lcd_cs(lcd_cs)
     );

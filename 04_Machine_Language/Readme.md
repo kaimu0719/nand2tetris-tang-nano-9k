@@ -7,8 +7,8 @@
 | R0--R15      | 0--15       | General purpose registers                |
 | LED          | 4096        | LED output (bit 1:0)                     |
 | BUT          | 4097        | Button input (1=released, 0=pressed)     |
-| UART_TX      | 4098        | Send byte over UART                      |
-| UART_RX      | 4099        | Receive byte from UART                   |
+| UART_TX      | 4098        | Write: send byte; read: bit 15 = 1 while full |
+| UART_RX      | 4099        | Read: byte, or bit 15 = 1 if none; write: clear |
 | SPI          | 4100        | Read/write SPI flash ROM                 |
 | SRAM_A       | 4101        | SRAM address for next read/write         |
 | SRAM_D       | 4102        | Read/write data from/to SRAM             |
@@ -39,6 +39,11 @@ Verifies the result and shows pass/fail via LED:
 
 Draws a staircase on the 256x256 screen (16 words per row) and sets `LED` to 1 when finished.
 Run it on the LCD with `make screen` in `06_IO_Devices/05_Computer`.
+
+### echo.asm
+
+Sends every byte received over UART straight back and shows its low 6 bits on the LEDs.
+Run it with `make echo` in `06_IO_Devices/05_Computer`, then open the serial port at 115200 baud.
 
 ## Build & Simulate
 

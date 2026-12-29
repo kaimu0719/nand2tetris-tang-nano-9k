@@ -1,5 +1,5 @@
 /**
- * top: Hack Computer + LCD 統合トップモジュール（Tang Nano 9K 実機用）
+ * top: Hack Computer + LCD + UART 統合トップモジュール（Tang Nano 9K 実機用）
  *
  * Hack CPU が書いた Screen メモリ（0x4000-0x4FFF, 256×256 1bpp, 1行16ワード）の
  * 左端 240 列 × 256 行を LCD（MSP2807 / ILI9341, 240×320）に表示する。
@@ -9,6 +9,8 @@
  *   0x0000-0x0FFF : RAM    (4K words)
  *   0x1000        : LED    (io_addr=0x0, 書き込み)
  *   0x1001        : Button (io_addr=0x1, 読み出し, bit0=S2)
+ *   0x1002        : UART_TX (io_addr=0x2, 書き込みで送信開始, 読み出し bit15=1 は書き込み不可)
+ *   0x1003        : UART_RX (io_addr=0x3, 読み出し bit15=1 は未受信, 書き込みで次の受信待ち)
  *   0x4000-0x4FFF : Screen (4K words, CPU 書き込み → LCD 表示)
  *   0x6000        : Keyboard (bit0=S2 ボタン)
  *
@@ -27,6 +29,9 @@ module top #(
     input  wire        rst_n,     // S1 ボタン（active low）
     input  wire        btn,       // S2 ユーザボタン（active low）
     output wire [5:0]  led,       // 6 LED（active low）
+    // UART（オンボード USB 経由, 115200 baud 8N1）
+    output wire        uart_tx,
+    input  wire        uart_rx,
     // LCD (MSP2807 / ILI9341)
     output wire        lcd_sck,
     output wire        lcd_mosi,
@@ -88,10 +93,31 @@ module top #(
             led_reg <= io_out[5:0];
     end
 
+    // --- UART（0x1002 / 0x1003） ---
+    wire [15:0] uart_tx_out;
+    wire [15:0] uart_rx_out;
+
+    UartTX u_uart_tx (
+        .clk  (clk),
+        .load (io_load && io_addr == 4'h2),
+        .in   (io_out),
+        .TX   (uart_tx),
+        .out  (uart_tx_out)
+    );
+
+    UartRX u_uart_rx (
+        .clk   (clk),
+        .clear (io_load && io_addr == 4'h3),
+        .RX    (uart_rx),
+        .out   (uart_rx_out)
+    );
+
     // --- I/O 読み出し MUX ---
     always @(*) begin
         case (io_addr)
             4'h1:    io_in = {15'b0, ~btn};  // Button: S2
+            4'h2:    io_in = uart_tx_out;
+            4'h3:    io_in = uart_rx_out;
             default: io_in = 16'h0000;
         endcase
     end
