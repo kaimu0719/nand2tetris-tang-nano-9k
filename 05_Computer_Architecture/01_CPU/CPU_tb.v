@@ -23,12 +23,19 @@ module CPU_tb();
 		.pc(pc)
 	);
 
+	reg [15:0] n = 0;
+
 	// Simulation
 	always #1 clk=~clk;
 	always @(posedge clk) begin
 		inM <= $random;
 		reset <= (n<=10) || ((n>20) && (n<40));
-		instruction <= $random;	
+		// Only legal Hack instructions: A (0xxx...) or C (111x...)
+		begin : gen
+			reg [15:0] r;
+			r = $random;
+			instruction <= r[15] ? (r | 16'h6000) : r;
+		end
 	end
 
 	// Compare	
@@ -57,10 +64,10 @@ module CPU_tb();
 	assign writeM_cmp = comp?instruction[3]:0;
 	
 	reg fail = 0;
-	reg [15:0] n = 0;
 	task check;
+		// pc and addressM are 15 bits wide in the CPU
 		#1
-		if ((pc != pc_cmp) || (addressM != addressM_cmp) || (outM != out_cmp) || (writeM != writeM_cmp)) 
+		if ((pc[14:0] != pc_cmp[14:0]) || (addressM[14:0] != addressM_cmp[14:0]) || (outM != out_cmp) || (writeM != writeM_cmp)) 
 			begin
 				$display("FAIL: clk=%1b, inM=%16b, instruction=%16b, reset=%1b, outM=%16b, writeM=%1b, addressM=%16b, pc=%16b",clk,inM,instruction,reset,outM,writeM,addressM,pc);
 				fail=1;
