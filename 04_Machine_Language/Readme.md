@@ -38,7 +38,7 @@ Verifies the result and shows pass/fail via LED:
 ## Build & Simulate
 
 ```bash
-cd 05_Computer_Architecture/04_HACK
+cd 05_Computer_Architecture/03_Computer
 
 make leds   # assemble leds.asm and simulate
 make mult   # assemble mult.asm and simulate
