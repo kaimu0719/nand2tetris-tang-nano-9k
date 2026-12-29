@@ -6,7 +6,7 @@
 | ------------ | ----------- | ---------------------------------------- |
 | R0--R15      | 0--15       | General purpose registers                |
 | LED          | 4096        | LED output (bit 1:0)                     |
-| BUT          | 4097        | Button input (1=released, 0=pressed)     |
+| BUT          | 4097        | Button S2 (bit 0: 1=pressed, 0=released) |
 | UART_TX      | 4098        | Write: send byte; read: bit 15 = 1 while full |
 | UART_RX      | 4099        | Read: byte, or bit 15 = 1 if none; write: clear |
 | SPI          | 4100        | Read/write SPI flash ROM                 |
@@ -22,7 +22,7 @@
 
 ### leds.asm
 
-Reads button state `BUT[1:0]` and mirrors it to `LED[1:0]` in an infinite loop.
+Copies `BUT` to `LED` in an infinite loop, so LED0 lights while button S2 is pressed.
 
 ### mult.asm
 

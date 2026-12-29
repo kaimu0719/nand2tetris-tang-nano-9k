@@ -22,7 +22,7 @@ module Computer_tb();
   // -------------------------------------------------------
   // External I/O devices
   // -------------------------------------------------------
-  reg [1:0] buttons = 2'b01; // BUT: bit0=1(released), bit1=0
+  reg [1:0] buttons = 2'b01; // BUT: bit0=1(pressed), bit1=0
   reg [1:0] led_reg = 0;     // LED register (written by CPU)
 
   // io_in: combinational MUX of device outputs
