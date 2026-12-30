@@ -6,14 +6,49 @@ class CodeWriter
   CALL_ROUTINE   = "$$CALL"
   RETURN_ROUTINE = "$$RETURN"
 
+  BASE_SYMBOLS = {
+    "local" => "LCL", "argument" => "ARG", "this" => "THIS", "that" => "THAT"
+  }.freeze
+
+  # C命令だけで書き込める定数
+  C_CONSTANTS = [0, 1, -1].freeze
+
+  # x - y の結果(Dレジスタ)に対するジャンプ条件と、その否定
+  JUMPS         = { "eq" => "JEQ", "lt" => "JLT", "gt" => "JGT" }.freeze
+  INVERTED_JUMP = {
+    "JEQ" => "JNE", "JNE" => "JEQ",
+    "JLT" => "JGE", "JGE" => "JLT",
+    "JGT" => "JLE", "JLE" => "JGT"
+  }.freeze
+
+  # 保留中の値(まだスタックに書き込んでいない値)
+  # kind = :d     Dレジスタに入っている値
+  #        :cond  Dレジスタの値を 0 と比べた結果(jump はジャンプ条件)
+  #        :const 定数(number)
+  #        :mem   segment[index] の値。comp は読み出すときの計算(M, M+1, M-1, !M, -M)
+  Value = Struct.new(:kind, :number, :segment, :index, :comp, :jump, keyword_init: true)
+
   # 書き込み用のファイルを生成する
   def initialize(output_asm_path)
     @output_file = File.open(output_asm_path, "w")
     @label_seq = 0
     @file_basename = nil
     @current_function = nil
-    @uses_call = false
     @uses_return = false
+
+    # 呼び出しの種類([関数名, nArgs])ごとの、共通処理のラベル
+    @call_stubs = {}
+
+    # push された値は、すぐにはスタックに書き込まずここに保留する(最大2個、末尾がスタックの一番上)
+    # 次の命令がその値を使うときは、スタックを通さずに直接使える
+    # Dレジスタを使う値(:d, :cond)は1個だけで、必ず先頭に入る
+    @pending = []
+
+    # スタックの一番上に、捨ててよい値が1個残っているか(SP がまだ1つ大きいか)
+    @garbage = false
+
+    # Dレジスタに入っていると分かっている定数(分からないときは nil)
+    @d_constant = nil
   end
 
   def set_file_name(vm_file_path)
@@ -38,55 +73,89 @@ class CodeWriter
   def write_push_pop(command:, segment:, index:)
     case command
     when C_PUSH
-      emit write_push(segment:, index:)
+      push_value value_of(segment, index.to_i)
     when C_POP
-      emit write_pop(segment:, index:)
+      write_pop(segment, index.to_i)
     end
   end
 
   def write_arithmetic(command)
     case command
-    when "add"
-      emit write_add
-    when "sub"
-      emit write_sub
-    when "neg"
-      emit write_neg
-    when "eq"
-      emit write_eq
-    when "gt"
-      emit write_gt
-    when "lt"
-      emit write_lt
-    when "and"
-      emit write_and
-    when "or"
-      emit write_or
-    when "not"
-      emit write_not
+    when "add", "sub", "and", "or"
+      write_binary(command)
+    when "neg", "not"
+      write_unary(command)
+    when "eq", "gt", "lt"
+      # x - y を計算して、結果を 0 と比べる条件として保留する
+      write_binary("sub")
+      load_top
+      @pending = [Value.new(kind: :cond, jump: JUMPS.fetch(command))]
     end
   end
 
+  # 配列の読み出し: pop pointer 1, push that 0
+  # スタックの一番上の値をアドレスとして、そのメモリの値を読み出す
+  # THAT には書き込まない(main.rb で、後から使われないことを確かめている)
+  def write_array_read
+    load_top
+    emit <<~ASM
+      A=D
+      D=M
+    ASM
+  end
+
+  # 配列への書き込み: pop temp 0, pop pointer 1, push temp 0, pop that 0
+  # スタックの上から順に、書き込む値、書き込み先のアドレスが入っている
+  # temp 0 と THAT には書き込まない(main.rb で、後から使われないことを確かめている)
+  def write_array_store
+    if @pending.size == 2
+      write_array_store_to_pending_address
+    else
+      # アドレスはスタックにある
+      comp = comp_for_store
+      settle_stack
+      emit <<~ASM
+        @SP
+        AM=M-1
+        A=M
+        M=#{comp}
+      ASM
+    end
+
+    @pending = []
+  end
+
+  # スタックの一番上の値を捨てる
+  # スタックに書き込み済みのときは SP を戻す必要があるが、すぐ後に push があれば
+  # 同じ場所に上書きできるので、ここでは戻さずに覚えておくだけにする
+  def write_discard
+    return @pending.pop if @pending.any?
+
+    settle_stack
+    @garbage = true
+  end
+
   # label コマンド
+  # 別の場所からジャンプしてくるので、保留中の値はすべてスタックに書き込んでおく
   def write_label(label)
+    flush_stack
     emit <<~ASM
       (#{scope_label(label)})
     ASM
   end
 
   # if-goto コマンド
-  # @SP                     SPのアドレスを指定
-  # AM=M-1                  SPが指定しているアドレスを-1してAレジスタとメモリに格納する
-  # D=M                     SPから-1したアドレスのメモリの値をDレジスタに格納する
-  # @#{scope_label(label)}  指定されたラベルのアドレスを指定する
-  # D;JNE                   Dレジスタの値が0じゃない場合は上記で指定されたアドレスにジャンプする
+  # スタックの一番上の値が 0 じゃない場合にジャンプする
+  # 値が比較の結果のときは、-1 / 0 を作らずに比較の条件で直接ジャンプする
   def write_if(label)
+    jump = top&.kind == :cond ? top.jump : "JNE"
+    load_top unless top&.kind == :cond
+    @pending.pop
+    settle_stack
+
     emit <<~ASM
-      @SP
-      AM=M-1
-      D=M
       @#{scope_label(label)}
-      D;JNE
+      D;#{jump}
     ASM
   end
 
@@ -94,6 +163,7 @@ class CodeWriter
   # @#{scope_label(label)}  指定されたラベルのアドレスを指定する
   # 上記の指定されたアドレスに無条件ジャンプ
   def write_goto(label)
+    flush_stack
     emit <<~ASM
       @#{scope_label(label)}
       0;JMP
@@ -103,40 +173,28 @@ class CodeWriter
   # function コマンド
   # function <name> <nLocals>
   # 1) (<name>)というラベルを出力
-  # 2) local を nLocals 個ぶん 0 で初期化(push constant 0 を n 回)
+  # 2) local を nLocals 個ぶん 0 で初期化
   def write_function(name, n_locals)
-    num = n_locals.to_i
-
+    flush_stack
     emit <<~ASM
       (#{name})
     ASM
 
-    num.times do
-      emit write_constant index: 0
-    end
+    write_zeros(n_locals.to_i)
   end
 
   # call f nArgs
-  # 呼び出しごとに違う値だけをレジスタに入れて、共通処理(CALL_ROUTINE)にジャンプする
-  # R13 = nArgs + 5
-  # R14 = f のアドレス
-  # D   = return-address
+  # D = return-address だけを入れて、f と nArgs の組ごとの共通処理にジャンプする
+  # 引数はスタックで渡すので、保留中の値はすべてスタックに書き込んでおく
   def write_call(name, n_args)
-    @uses_call = true
+    flush_stack
+    stub_label = (@call_stubs[[name, n_args.to_i]] ||= "#{CALL_ROUTINE}$#{name}$#{n_args.to_i}")
     return_label = unique_label("RET")
 
     emit <<~ASM
-      @#{n_args.to_i + 5}
-      D=A
-      @R13
-      M=D
-      @#{name}
-      D=A
-      @R14
-      M=D
       @#{return_label}
       D=A
-      @#{CALL_ROUTINE}
+      @#{stub_label}
       0;JMP
       (#{return_label})
     ASM
@@ -144,8 +202,13 @@ class CodeWriter
 
   # return コマンド
   # 処理の内容はどの関数でも同じなので、共通処理(RETURN_ROUTINE)にジャンプするだけでよい
+  # D = 戻り値
+  # スタックに残っている値は、共通処理で SP が呼び出し元の位置に戻るときに捨てられる
   def write_return
     @uses_return = true
+    load_top
+    @pending = []
+    @garbage = false
 
     emit <<~ASM
       @#{RETURN_ROUTINE}
@@ -155,7 +218,9 @@ class CodeWriter
 
   # call / return の共通処理を書き込む。すべてのVMコードを変換した後に1回だけ呼ぶ
   def write_shared_routines
-    write_call_routine if @uses_call
+    flush_stack
+    write_call_stubs
+    write_call_routine if @call_stubs.any?
     write_return_routine if @uses_return
   end
 
@@ -181,23 +246,389 @@ class CodeWriter
       end
     end
 
+    # アセンブリコードを書き込む
+    # Dレジスタの値が変わる命令と、別の場所からジャンプしてくるラベルでは、
+    # Dレジスタの値が分からなくなるので @d_constant を消す
     def emit(asm)
       @output_file.write(asm)
+      @d_constant = nil if asm.match?(/^(\(|[AM]*D[AM]*=)/)
+    end
+
+    # --- 保留中の値 ---
+
+    def top
+      @pending.last
+    end
+
+    def value_of(segment, index)
+      if segment == "constant"
+        Value.new(kind: :const, number: index)
+      else
+        Value.new(kind: :mem, segment:, index:, comp: "M")
+      end
+    end
+
+    # 値を保留する。すでに2個あるときや、比較の結果が残っているときは先に片付ける
+    def push_value(value)
+      load_top if top&.kind == :cond
+      spill_bottom if @pending.size == 2
+      @pending.push(value)
+    end
+
+    # 保留中の値のうち、下にあるほうをスタックに書き込む
+    # @SP     SPのアドレスを指定
+    # AM=M+1  SPを+1して、その値をAレジスタにも格納
+    # A=A-1   +1する前のSPが指していたアドレスに戻す
+    # M=D     値を書き込む
+    #
+    # 捨ててよい値が残っているときは、SPを変えずにその場所に上書きする
+    def spill_bottom
+      value = @pending.shift
+      comp = c_constant?(value) ? value.number : "D"
+      load_value(value) if comp == "D"
+
+      emit(@garbage ? "@SP\nA=M-1\nM=#{comp}\n" : "@SP\nAM=M+1\nA=A-1\nM=#{comp}\n")
+      @garbage = false
+    end
+
+    # 捨ててよい値が残っているときに、SP を正しい位置に戻す
+    def settle_stack
+      emit "@SP\nM=M-1\n" if @garbage
+      @garbage = false
+    end
+
+    # 保留中の値をすべてスタックに書き込み、VMの仕様どおりのスタックにする
+    def flush_stack
+      spill_bottom while @pending.any?
+      settle_stack
+    end
+
+    # スタックの一番上の値をDレジスタに入れる。保留中の値はその値だけになる
+    # @SP     SPのアドレスを指定
+    # AM=M-1  SPを-1して、その値をAレジスタにも格納
+    # D=M     スタックの一番上の値を読み出す
+    def load_top
+      if @pending.empty?
+        settle_stack
+        emit <<~ASM
+          @SP
+          AM=M-1
+          D=M
+        ASM
+      else
+        spill_bottom if @pending.size == 2
+        load_value(top)
+      end
+
+      @pending = [Value.new(kind: :d)]
+    end
+
+    # 保留中の値をDレジスタに入れる
+    def load_value(value)
+      case value.kind
+      when :const
+        load_constant(value.number)
+      when :cond
+        load_condition(value.jump)
+      when :mem
+        if value.index > 3 && BASE_SYMBOLS.key?(value.segment)
+          emit <<~ASM
+            @#{BASE_SYMBOLS[value.segment]}
+            D=M
+            @#{value.index}
+            A=D+A
+          ASM
+        else
+          emit address_of(value)
+        end
+        emit "D=#{value.comp}\n"
+      end
+    end
+
+    # 定数をDレジスタに入れる
+    # Dレジスタに同じ値か、1だけ違う値が入っているときは、それを利用する
+    def load_constant(number)
+      return if @d_constant == number
+
+      if C_CONSTANTS.include?(number)
+        emit "D=#{number}\n"
+      elsif @d_constant == number - 1
+        emit "D=D+1\n"
+      elsif @d_constant == number + 1
+        emit "D=D-1\n"
+      elsif number.negative?
+        emit "@#{~number}\nD=!A\n"
+      else
+        emit "@#{number}\nD=A\n"
+      end
+
+      @d_constant = number
+    end
+
+    # Dレジスタを 0 と比べた結果を、true(-1) か false(0) としてDレジスタに入れる
+    def load_condition(jump)
+      true_label = unique_label("TRUE")
+      end_label  = unique_label("END")
+
+      emit <<~ASM
+        @#{true_label}
+        D;#{jump}
+        D=0
+        @#{end_label}
+        0;JMP
+        (#{true_label})
+        D=-1
+        (#{end_label})
+      ASM
+    end
+
+    def c_constant?(value)
+      value.kind == :const && C_CONSTANTS.include?(value.number)
+    end
+
+    # Dレジスタを変えずに、Aレジスタ(定数)か M(メモリ)として使える値かどうか
+    # index が大きいときは A=A+1 を並べるより、スタックを通すほうが短い
+    def direct?(value)
+      case value.kind
+      when :const then true
+      when :mem   then value.comp == "M" && near?(value)
+      else false
+      end
+    end
+
+    def near?(value)
+      !BASE_SYMBOLS.key?(value.segment) || value.index <= 8
+    end
+
+    # Aレジスタを segment[index] のアドレスにする。Dレジスタは変更しない
+    # temp は RAMの位置5~12、pointer は THIS/THAT、static はシンボルに直接対応する
+    # それ以外は、ベースアドレスから A=A+1 で index の分だけ進める
+    def address_of(value)
+      index = value.index
+
+      case value.segment
+      when "temp"
+        "@#{5 + index}\n"
+      when "pointer"
+        "@#{index.zero? ? "THIS" : "THAT"}\n"
+      when "static"
+        "@#{@file_basename}.#{index}\n"
+      else
+        lines = ["@#{BASE_SYMBOLS.fetch(value.segment)}"]
+        lines << (index.zero? ? "A=M" : "A=M+1")
+        lines.concat(["A=A+1"] * (index - 1)) if index > 1
+        lines.join("\n") + "\n"
+      end
+    end
+
+    # --- 計算 ---
+
+    # x と y の計算。結果はDレジスタに入る
+    # y を直接使えるとき:    x をDレジスタに入れて D=D+y の形で計算する
+    # y を直接使えないとき:  y をDレジスタに入れて、スタックの x と計算する
+    def write_binary(command)
+      x, y = @pending if @pending.size == 2
+
+      if x
+        # x + y と y + x は同じなので、直接使えるほうを y にする
+        if command != "sub" && x.kind != :d && direct?(x) && (x.kind == :const || !direct?(y))
+          x, y = y, x
+          @pending = [x, y]
+        end
+
+        return if increment(command, x, y)
+      end
+
+      if top && direct?(top)
+        y = @pending.pop
+        load_top
+        emit operate_on_d(command, y)
+      else
+        load_top
+        settle_stack
+        emit <<~ASM
+          @SP
+          AM=M-1
+          D=#{{ "add" => "D+M", "sub" => "M-D", "and" => "D&M", "or" => "D|M" }.fetch(command)}
+        ASM
+      end
+    end
+
+    # メモリの値 +1 / -1 は、読み出すときに D=M+1 / D=M-1 で計算できるので、まだ計算しない
+    def increment(command, x, y)
+      return false unless x.kind == :mem && x.comp == "M" && y.kind == :const && y.number == 1
+      return false unless %w[add sub].include?(command)
+
+      x.comp = command == "add" ? "M+1" : "M-1"
+      @pending = [x]
+      true
+    end
+
+    # Dレジスタと y の計算
+    def operate_on_d(command, y)
+      sign = { "add" => "+", "sub" => "-", "and" => "&", "or" => "|" }.fetch(command)
+
+      if y.kind == :mem
+        address_of(y) + "D=D#{sign}M\n"
+      elsif %w[add sub].include?(command) && y.number.zero?
+        ""
+      elsif %w[add sub].include?(command) && y.number == 1
+        "D=D#{sign}1\n"
+      elsif y.number.negative?
+        "@#{~y.number}\nA=!A\nD=D#{sign}A\n"
+      else
+        "@#{y.number}\nD=D#{sign}A\n"
+      end
+    end
+
+    # neg: 符号反転（2の補数）、not: ビット反転
+    def write_unary(command)
+      sign = command == "neg" ? "-" : "!"
+
+      if top.nil?
+        settle_stack
+        emit "@SP\nA=M-1\nM=#{sign}M\n"
+      elsif top.kind == :const
+        # 定数は変換するときに計算しておく(true は push constant 0, not なので -1 になる)
+        # -32768 の符号反転は 16bit では -32768 のまま
+        number = command == "neg" ? -top.number : ~top.number
+        top.number = number == 32768 ? -32768 : number
+      elsif top.kind == :cond && command == "not"
+        top.jump = INVERTED_JUMP.fetch(top.jump)
+      elsif top.kind == :mem && top.comp == "M"
+        top.comp = "#{sign}M"
+      else
+        load_top
+        emit "D=#{sign}D\n"
+      end
+    end
+
+    # --- メモリへの書き込み ---
+
+    # pop segment index
+    def write_pop(segment, index)
+      target = value_of(segment, index)
+      return write_pop_far(target) unless near?(target)
+
+      spill_bottom if @pending.size == 2
+
+      # let i = i + 1; のように、読み出した場所と同じ場所に書き戻すとき
+      same_place = top&.kind == :mem && [top.segment, top.index] == [segment, index]
+      comp = same_place ? top.comp : comp_for_store
+
+      emit address_of(target) + "M=#{comp}\n"
+      @pending = []
+    end
+
+    # index が大きいとき
+    # アドレスの計算にDレジスタを使うので、先に値をスタックに書き込んでおく
+    # 1) (base+index) を R13 に退避
+    # 2) stack pop を D に入れる
+    # 3) *R13 = D
+    def write_pop_far(target)
+      flush_stack
+      emit <<~ASM
+        @#{BASE_SYMBOLS.fetch(target.segment)}
+        D=M
+        @#{target.index}
+        D=D+A
+        @R13
+        M=D
+        @SP
+        AM=M-1
+        D=M
+        @R13
+        A=M
+        M=D
+      ASM
+    end
+
+    # スタックの一番上の値を M= で書き込める形にする
+    # C命令だけで書き込める定数以外は、Dレジスタに入れる
+    def comp_for_store
+      return top.number if top && c_constant?(top)
+
+      load_top
+      "D"
+    end
+
+    # アドレスと値の両方が保留中のときの、配列への書き込み
+    def write_array_store_to_pending_address
+      address, value = @pending
+
+      if c_constant?(value)
+        load_value(address)
+        emit "A=D\nM=#{value.number}\n"
+      elsif direct?(address) && address.kind == :mem
+        load_value(value)
+        emit address_of(address) + "A=M\nM=D\n"
+      else
+        load_value(address)
+        emit "@R13\nM=D\n"
+        load_value(value)
+        emit "@R13\nA=M\nM=D\n"
+      end
+    end
+
+    # スタックに 0 を count 個積む
+    # 3個以上のときは、SP を最後にまとめて進めるほうが短い
+    def write_zeros(count)
+      return emit("@SP\nAM=M+1\nA=A-1\nM=0\n" * count) if count <= 2
+
+      emit "@SP\nA=M\nM=0\n" + "A=A+1\nM=0\n" * (count - 1) + "D=A+1\n@SP\nM=D\n"
+    end
+
+    # --- call / return の共通処理 ---
+
+    # Dレジスタの値をスタックに push
+    def push_d
+      <<~ASM
+        @SP
+        AM=M+1
+        A=A-1
+        M=D
+      ASM
+    end
+
+    # 呼び出しの種類(関数と nArgs の組)ごとの共通処理
+    # R15 = return-address (Dレジスタに入っている)
+    # R13 = nArgs + 5
+    # D   = f のアドレス
+    def write_call_stubs
+      @call_stubs.each do |(name, n_args), stub_label|
+        emit <<~ASM
+          (#{stub_label})
+          @R15
+          M=D
+          @#{n_args + 5}
+          D=A
+          @R13
+          M=D
+          @#{name}
+          D=A
+          @#{CALL_ROUTINE}
+          0;JMP
+        ASM
+      end
     end
 
     # call の共通処理
-    # push return-address (Dレジスタに入っている)
+    # R14 = f のアドレス (Dレジスタに入っている)
+    # push return-address (R15 に入っている)
     # push LCL, ARG, THIS, THAT
     # ARG = SP - R13 (R13 = nArgs + 5)
     # LCL = SP
-    # goto *R14 (R14 = f のアドレス)
+    # goto *R14
     def write_call_routine
-      emit "(#{CALL_ROUTINE})\n"
-      emit push_d
+      emit <<~ASM
+        (#{CALL_ROUTINE})
+        @R14
+        M=D
+      ASM
 
-      %w[LCL ARG THIS THAT].each do |segment|
+      %w[R15 LCL ARG THIS THAT].each do |symbol|
         emit <<~ASM
-          @#{segment}
+          @#{symbol}
           D=M
         ASM
         emit push_d
@@ -221,9 +652,10 @@ class CodeWriter
     end
 
     # return の共通処理
+    # R15   = 戻り値 (Dレジスタに入っている)
     # FRAME = LCL
     # RET   = *(FRAME - 5)
-    # *ARG  = pop()
+    # *ARG  = R15 (引数がないときは RET と同じ場所なので、RET を読み出した後に書き込む)
     # SP    = ARG + 1
     # THAT  = *(FRAME - 1)
     # THIS  = *(FRAME - 2)
@@ -233,6 +665,9 @@ class CodeWriter
     def write_return_routine
       emit <<~ASM
         (#{RETURN_ROUTINE})
+        @R15
+        M=D
+
         @LCL
         D=M
         @R13
@@ -244,8 +679,7 @@ class CodeWriter
         @R14
         M=D
 
-        @SP
-        AM=M-1
+        @R15
         D=M
         @ARG
         A=M
@@ -282,448 +716,6 @@ class CodeWriter
 
         @R14
         A=M
-        0;JMP
-      ASM
-    end
-
-    # Dレジスタの値をスタックに push
-    # @SP     SPのアドレスを指定
-    # AM=M+1  SPを+1して、その値をAレジスタにも格納
-    # A=A-1   +1する前のSPが指していたアドレスに戻す
-    # M=D     Dレジスタの値を書き込む
-    def push_d
-      <<~ASM
-        @SP
-        AM=M+1
-        A=A-1
-        M=D
-      ASM
-    end
-
-    # Aレジスタを (base + index) にする。Dレジスタは変更しない
-    # index が1増えるごとに A=A+1 が1命令増えるので、小さい index でだけ使う
-    def address_from_base(base_symbol:, index:)
-      lines = ["@#{base_symbol}"]
-      lines << (index.zero? ? "A=M" : "A=M+1")
-      lines.concat(["A=A+1"] * (index - 1)) if index > 1
-      lines.join("\n") + "\n"
-    end
-
-    def write_push(segment:, index:)
-      case segment
-      when "constant"
-        write_constant(index:)
-      when "local"
-        write_push_from_base(base_symbol: "LCL", index:)
-      when "argument"
-        write_push_from_base(base_symbol: "ARG", index:)
-      when "this"
-        write_push_from_base(base_symbol: "THIS", index:)
-      when "that"
-        write_push_from_base(base_symbol: "THAT", index:)
-      when "temp"
-        write_push_temp(index:)
-      when "pointer"
-        write_push_pointer(index:)
-      when "static"
-        write_push_static(index:)
-      end
-    end
-
-    def write_pop(segment:, index:)
-      case segment
-      when "local"
-        write_pop_from_base(base_symbol: "LCL", index:)
-      when "argument"
-        write_pop_from_base(base_symbol: "ARG", index:)
-      when "this"
-        write_pop_from_base(base_symbol: "THIS", index:)
-      when "that"
-        write_pop_from_base(base_symbol: "THAT", index:)
-      when "temp"
-        write_pop_temp(index:)
-      when "pointer"
-        write_pop_pointer(index:)
-      when "static"
-        write_pop_static(index:)
-      end
-    end
-
-    # push (base + index)
-    # index が小さいとき: Aレジスタを直接 (base + index) まで進めて読む
-    # index が大きいとき: Dレジスタを使って base + index を計算する
-    # どちらもDレジスタに読み出した値を push_d でスタックに積む
-    def write_push_from_base(base_symbol:, index:)
-      num = index.to_i
-
-      load =
-        if num <= 2
-          address_from_base(base_symbol:, index: num) + "D=M\n"
-        else
-          <<~ASM
-            @#{base_symbol}
-            D=M
-            @#{num}
-            A=D+A
-            D=M
-          ASM
-        end
-
-      load + push_d
-    end
-
-    # pop -> *(base + index)
-    # index が小さいときは、値をDレジスタに入れたままAレジスタだけで (base+index) に移動できる
-    # index が大きいときは、アドレスの計算にもDレジスタを使うので次の手順になる
-    # 1) (base+index) を R13 に退避
-    # 2) stack pop を D に入れる
-    # 3) *R13 = D
-    # @#{base_symbol} ベースシンボルのアドレスを指定する
-    # D=M             BSのRAMの値をDレジスタに格納する
-    # @#{index}       indexのアドレスを指定する
-    # D=D+A           index+baseの値をDレジスタの値に格納する
-    # @R13            R13のアドレスを指定
-    # M=D             (base+index)の値の合計をR13のメモリに格納する
-    #
-    # @SP             SPのアドレスを指定
-    # AM=M-1          SPのメモリを-1してその値をAレジスタとSPのメモリに格納
-    # D=M             SPのアドレスを-1したアドレスのメモリの値をDレジスタに格納
-    # @R13            R13のレジスタを指定
-    # A=M             R13のメモリの値をAレジスタに指定(*R13)
-    # M=D             R13のポインタ(R13のメモリの値をアドレスとしたメモリ)にDレジスタの値(SPのメモリの値を-1したアドレスのメモリから取り出した値)を格納
-    def write_pop_from_base(base_symbol:, index:)
-      num = index.to_i
-
-      if num <= 6
-        return "@SP\nAM=M-1\nD=M\n" + address_from_base(base_symbol:, index: num) + "M=D\n"
-      end
-
-      <<~ASM
-        @#{base_symbol}
-        D=M
-        @#{index}
-        D=D+A
-        @R13
-        M=D
-        @SP
-        AM=M-1
-        D=M
-        @R13
-        A=M
-        M=D
-      ASM
-    end
-
-    # RAMの位置5~12に直接マッピングされる
-    # @#{addr} temp iで(5+i)のアドレスを指定
-    # D=M      先ほど指定したアドレスのメモリの値をDレジスタに格納
-    # push_d   Dレジスタの値をスタックに積む
-    def write_push_temp(index:)
-      addr = 5 + index.to_i
-
-      "@#{addr}\nD=M\n" + push_d
-    end
-
-    # RAMの位置5~12に直接マッピングされる
-    # @SP      SPのアドレスを指定
-    # AM=M-1   SPのメモリの値を-1してAレジスタとメモリに格納
-    # D=M      SPのメモリの値をDレジスタに格納
-    # @#{addr} temp iで(5+i)のアドレスを指定
-    # M=D      先ほど指定したアドレスのメモリにSPのデータを格納
-    def write_pop_temp(index:)
-      addr = 5 + index.to_i
-
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        @#{addr}
-        M=D
-      ASM
-    end
-
-    # THIS/THAT の値をスタックに push
-    # @#{symbol} THIS or THATのアドレスを指定
-    # D=M        上記で指定したメモリの値をDレジスタに格納
-    # push_d     Dレジスタの値をスタックに積む
-    def write_push_pointer(index:)
-      "@#{pointer_symbol(index)}\nD=M\n" + push_d
-    end
-
-    # スタックの値を THIS/THAT のRAMに pop
-    # @SP        SPのアドレスを指定
-    # AM=M-1     SPのメモリの値を-1してAレジスタとSPのメモリに格納
-    # D=M        SPのメモリの値をDレジスタに格納
-    # @#{symbol} THIS or THATのアドレスを指定
-    # M=D        SPから取り出した値を上記で指定したアドレスのメモリに格納
-    def write_pop_pointer(index:)
-      symbol = pointer_symbol(index)
-
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        @#{symbol}
-        M=D
-      ASM
-    end
-
-    # THIS/THAT セグメントを選択する
-    def pointer_symbol(index)
-      case index.to_i
-      when 0
-        "THIS"
-      when 1
-        "THAT"
-      end
-    end
-
-    # push static i: static iで指定した値をスタックにpushする
-    # @#{symbol} staticシンボルのアドレスを指定
-    # D=M        上記で指定したメモリの値をDレジスタに格納
-    # push_d     Dレジスタの値をスタックに積む
-    def write_push_static(index:)
-      "@#{static_symbol(index)}\nD=M\n" + push_d
-    end
-
-    # pop static i: スタックの値をstatic iで指定したアドレスにpopする
-    # @SP        SPのアドレスを指定
-    # AM=M-1     SPのメモリの値を-1してAレジスタとSPのメモリに格納
-    # D=M        --SPのメモリの値をDレジスタに格納
-    # @#{symbol} シンボルのアドレスを指定する
-    # M=D        SPの値をシンボルのメモリに格納
-    def write_pop_static(index:)
-      symbol = static_symbol(index)
-
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        @#{symbol}
-        M=D
-      ASM
-    end
-
-    # staticシンボル名の作成
-    def static_symbol(index)
-      "#{@file_basename}.#{index}"
-    end
-
-    # メモリセグメント: constant
-    # constant i の定数iをpushする。
-    #
-    # 0 と 1 はC命令だけで書き込めるので、Dレジスタを使わずに直接書き込む
-    # それ以外は @{i} と D=A で定数iをDレジスタに入れて push_d でスタックに積む
-    def write_constant(index:)
-      num = index.to_i
-
-      if num <= 1
-        <<~ASM
-          @SP
-          AM=M+1
-          A=A-1
-          M=#{num}
-        ASM
-      else
-        "@#{num}\nD=A\n" + push_d
-      end
-    end
-
-    # 整数の加算: x + y
-    # @SP    スタックポインタのアドレスを指定(yのアドレスの+1のアドレスを指定している)
-    # AM=M-1 スタックポインタのアドレスのRAMの値を-1してそれをアドレスレジスタとスタックポインタのRAMに書き込む(yのアドレスを指定してそれをSPとAレジスタに保存)
-    # D=M    スタックポインタのRAMの値をデータレジスタに書き込む（Dレジスタにyの値を保存する）
-    # A=A-1  Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる(@SP を指定し直す必要がない)
-    # M=D+M  データレジスタの値とRAMの値を加算してRAMに書き込む(xのアドレスのRAMの値をDレジスタの値yを加算してxのアドレスのRAMに値を書き込む)
-    def write_add
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        M=D+M
-      ASM
-    end
-
-    # 整数の減算: x - y
-    def write_sub
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        M=M-D
-      ASM
-    end
-
-    # 符号反転（2の補数）: -y
-    def write_neg
-      <<~ASM
-        @SP
-        A=M-1
-        M=-M
-      ASM
-    end
-
-    # 等しい: x == y
-    # @SP       SPのアドレスを指定(yのアドレスの+1のアドレスを指定している)
-    # AM=M-1    SPのアドレス[0]のRAMの値を-1してそれをAレジスタとSPのRAMに書き込む(yのアドレスを指定してそのアドレスをSPのRAMとAレジスタに保存)
-    # D=M       yのRAMの値をDレジスタに格納する
-    # A=A-1     Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる
-    # D=M-D     xのアドレスのRAMの値とDレジスタの値(これはyの値)の差を出してDレジスタに格納する(x-y)
-    # @EQ_TRUE  EQ_TRUEというシンボル定数のアドレスを指定する(これはシンボルテーブルに格納されているアドレスが指定されている)
-    # D;JEQ     x-yの値が0だった場合にEQ_TRUEのアドレスにジャンプする
-    # 
-    # @SP       --- (x-y)の値が0じゃない場合, SPのアドレスを指定 ---
-    # A=M-1     SPのRAMの値を-1してAレジスタに格納する(これによってAレジスタはxのアドレスを指定していることになる)
-    # M=0       xのRAMの値を0に指定する(これで x == y が false であることが表現できる)
-    # @EQ_END   EQ_ENDのアドレスを指定する
-    # 0;JMP     無条件ジャンプ EQ_ENDアドレスにジャンプする
-    #
-    # (EQ_TRUE) EQ_TRUEのラベルを宣言する。これによりEQ_TRUEのアドレスが指定されたときにジャンプしてくる
-    # @SP       SPのアドレスを指定
-    # A=M-1     xのアドレスを指定
-    # M=-1      xのアドレスのRAMの値を-1にする(これで x == y が true であることが表現できる)
-    #
-    # (EQ_END)  EQ_ENDのラベルを宣言する。これによりEQ_ENDのアドレスが指定されたときにジャンプしてくる
-    def write_eq
-      true_label = unique_label("EQ_TRUE")
-      end_label  = unique_label("EQ_END")
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        D=M-D
-        @#{true_label}
-        D;JEQ
-
-        @SP
-        A=M-1
-        M=0
-        @#{end_label}
-        0;JMP
-
-        (#{true_label})
-        @SP
-        A=M-1
-        M=-1
-
-        (#{end_label})
-      ASM
-    end
-
-    # ~より小さい(less than): x < y
-    # @SP       SPのアドレスを指定
-    # AM=M-1    SPのRAMの値を-1してRAMとAレジスタに値を格納する
-    # D=M       yのRAMの値をDレジスタに格納する
-    # A=A-1     Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる
-    # D=M-D     (x - y)の計算を行い結果をDレジスタに格納する
-    # @LT_TRUE  LT_TRUEのアドレスを指定する
-    # D;JLT     D < 0 だったらLT_TRUEのアドレスにジャンプする
-    #
-    # @SP       SPのアドレスを指定
-    # A=M-1     yのアドレスを指定
-    # M=0       yのRAMに0を指定する(これによって x < y が false であることが表現できる)
-    # @LT_END   LT_ENDのアドレスを指定する
-    # 0;JMP     LT_ENDのアドレスに無条件ジャンプする
-    #
-    # (LT_TRUE) LT_TRUEのラベル宣言をしてLT_TRUEのジャンプ先のアドレスを指定する
-    # @SP       SPのアドレスを指定
-    # A=M-1     yのアドレスを指定
-    # M=-1      yのRAMに-1を格納する(これによって x < y が true であることを表現できる)
-    #
-    # (LT_END)  LT_ENDのラベル宣言をしてLT_ENDのジャンプ先のアドレスを指定する
-    def write_lt
-      true_label = unique_label("LT_TRUE")
-      end_label  = unique_label("LT_END")
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        D=M-D
-        @#{true_label}
-        D;JLT
-
-        @SP
-        A=M-1
-        M=0
-        @#{end_label}
-        0;JMP
-
-        (#{true_label})
-        @SP
-        A=M-1
-        M=-1
-
-        (#{end_label})
-      ASM
-    end
-
-    # ~より大きい(Greater than): x > y
-    def write_gt
-      true_label = unique_label("GT_TRUE")
-      end_label  = unique_label("GT_END")
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        D=M-D
-        @#{true_label}
-        D;JGT
-
-        @SP
-        A=M-1
-        M=0
-        @#{end_label}
-        0;JMP
-        
-        (#{true_label})
-        @SP
-        A=M-1
-        M=-1
-
-        (#{end_label})
-      ASM
-    end
-
-    # ビット単位And: x And y
-    def write_and
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        M=D&M
-      ASM
-    end
-
-    # ビット単位Or: x Or y
-    def write_or
-      <<~ASM
-        @SP
-        AM=M-1
-        D=M
-        A=A-1
-        M=D|M
-      ASM
-    end
-
-    # ビット単位Not: Not y
-    def write_not
-      <<~ASM
-        @SP
-        A=M-1
-        M=!M
-      ASM
-    end
-
-    def infinite_loop
-      <<~ASM
-        (END)
-        @END
         0;JMP
       ASM
     end
