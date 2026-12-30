@@ -1,0 +1,27 @@
+/**
+ *  配列を表すクラス。
+ *  Jack言語では、配列はArrayクラスのインスタンスである。
+ *  宣言後、配列の要素には通常の構文arr[i]でアクセスできる。
+ *  各要素はプリミティブ型およびオブジェクト型を保持でき、
+ *  異なる要素が異なるデータ型を持つことも可能である。
+ */
+class Array {
+
+    /**
+      指定されたサイズの新しい配列を生成する
+      Memory.allocを呼んでヒープからメモリを確保し、そのアドレスを配列として返します。
+      constractorではなくfunctionなのがポイントで、メモリ管理を直接行うためです。
+    */
+    function Array new(int size) {
+        return Memory.alloc(size);
+    }
+
+    /**
+      この配列を破棄する。
+      Memory.deAlloccで自信のメモリを解放する。
+    */
+    method void dispose() {
+        do Memory.deAlloc(this);
+        return;
+    }
+}

@@ -4,4 +4,5 @@
 *.vcd
 *.hack
 yosys.log
+build/
 .DS_Store

@@ -1,0 +1,315 @@
+/**
+ *  画面にグラフィックスを表示するための関数ライブラリ。
+ *  【このマシン固有】物理スクリーンは320行(上から下へ0..319)×240ピクセル(左から右へ0..239)。
+ *  画面左上のピクセルは(0,0)。1ビット/ピクセル(1=黒/点灯, 0=白/消灯)。
+ *
+ *  スクリーンメモリマップ:
+ *  - 開始アドレス: 16384
+ *  - 1ピクセル行 = 16ワード（ハードのvram_addr = {y[8:0], x[7:4]} に対応。
+ *    240ピクセル÷16ビット=15ワード使用、各行ストライドは16ワード）
+ *  - アドレス: 16384 + (y * 16) + (x / 16)、ビット位置 = x & 15
+ *  - VRAM全体は8192ワード(display_fsmのアドレス幅13bit)
+ */
+class Screen {
+
+  // 現在の描画色。true=黒、false=白。
+  static boolean color;
+
+  // 2のべき乗テーブル。powersOfTwo[i] = 2^i（ビットマスク用）
+  // powersOfTwo[0]  = 1      (0000000000000001)
+  // powersOfTwo[1]  = 2      (0000000000000010)
+  // ...
+  // powersOfTwo[15] = -32768 (1000000000000000)
+  static Array powersOfTwo;
+
+  /** Screenライブラリを初期化する。 */
+  function void init() {
+    var int i;
+
+    // 描画色を黒(true)に初期化
+    // Screenクラス初期化後すぐに、drawPixelやdrawLineを呼べる状態にしておく。
+    // また、白い画面に黒を描くのが一般的であるため黒に初期化している。
+    let color = true;
+
+    // 2のべき乗テーブルを構築する。
+    // drawPixelでビットマスクを作るために必要。
+    // 例: x座標が5のとき、16ビットワード中の5番目のビットを操作したい。
+    //     → powersOfTwo[5] = 32 (0000000000100000) をマスクとして使う。
+    let powersOfTwo = Array.new(16);
+    let powersOfTwo[0] = 1;
+    let i = 1;
+    while (i < 16) {
+      // なぜ「* 2」ではなく「+ 自分自身」なのか？
+      // Jack言語では * 演算子は Math.multiply() の関数呼び出しに変換されます。
+      // Math.multiply()は16ビット分のループを回すので重い処理である。
+      // 一方、+は単純な足し算1回で済みます。
+      // x * 2 → Math.multiply(x, 2)を呼ぶ(ループ16回)
+      // x + x → 足し算1回で同じ結果
+      let powersOfTwo[i] = powersOfTwo[i - 1] + powersOfTwo[i - 1];
+      let i = i + 1;
+    }
+    return;
+  }
+
+  /** 画面全体を白で消去する。 */
+  function void clearScreen() {
+    var int addr;
+
+    // スクリーンメモリ全体（16384〜24575）を0で埋める。
+    // 0 = 全ビットが0 = 全ピクセルが白。
+    let addr = 16384;
+    while (addr < 24576) {
+      do Memory.poke(addr, 0);
+      let addr = addr + 1;
+    }
+
+    // Outputが覚えている文字も消す。
+    do Output.clearCells();
+    return;
+  }
+
+  /** 描画色を設定する。以降のdrawXXX命令はこの色で描画される。
+    *  true=黒、false=白。 */
+  function void setColor(boolean b) {
+    let color = b;
+    return;
+  }
+
+  /** (x, y) のピクセルを現在の色で描画する。
+    *
+    *  【アドレス計算の仕組み】
+    *  スクリーンメモリはアドレス16384から始まる。
+    *  1ピクセル行は16ワード（ハードのvram行ストライド）。
+    *  y行目の先頭アドレス: 16384 + (y * 16)
+    *  x座標が属するワード: x / 16 ワード目
+    *  → ピクセルのアドレス: 16384 + (y * 16) + (x / 16)
+    *
+    *  【ビットマスクの仕組み】
+    *  1ワード(16ビット)の中で、x座標に対応するビット位置は x & 15 (= x mod 16)。
+    *  例: x=37 → 37/16=2(ワード2)、37&15=5(ビット5)
+    *  → powersOfTwo[5] = 32 = 0000000000100000
+    *  このマスクを使って特定ビットだけをON/OFFする。 */
+  function void drawPixel(int x, int y) {
+    var int addr, value, bit;
+
+    // ピクセルが属するメモリアドレスを計算
+    let addr = 16384 + (y * 16) + (x / 16);
+
+    // 現在のワードの値を読み出す
+    let value = Memory.peek(addr);
+
+    // x座標に対応するビットマスクを取得
+    // x & 15 は x mod 16 と同じ（16ビットワード内でのビット位置）
+    let bit = powersOfTwo[x & 15];
+
+    if (color) {
+      // 黒で描画: 対象ビットを1にする（OR演算）
+      // 例: value = 1010, bit = 0100 → value | bit = 1110
+      do Memory.poke(addr, value | bit);
+    } else {
+      // 白で描画: 対象ビットを0にする（AND NOT演算）
+      // 例: value = 1110, bit = 0100 → ~bit = 1011 → value & ~bit = 1010
+      do Memory.poke(addr, value & (~bit));
+    }
+    return;
+  }
+
+  /** (x1,y1) から (x2,y2) へ直線を描画する。
+    *
+    *  【最適化】
+    *  - 水平線(y1==y2): drawHorizontalLine で高速描画
+    *  - 垂直線(x1==x2): 単純なy方向ループ
+    *  - 斜め線: Bresenhamのアルゴリズム
+    *
+    *  【Bresenhamのアルゴリズム】
+    *  理想的な直線 y = (dy/dx) * x からのずれを整数演算で追跡する。
+    *  差分変数 diff を使い、diff の符号で次にxとyのどちらを進めるか決定する。
+    *  浮動小数点演算が不要なため高速。 */
+  function void drawLine(int x1, int y1, int x2, int y2) {
+    var int dx, dy, a, b, diff, stepA, stepB;
+
+    // 水平線の特別処理（高速化のため）
+    if (y1 = y2) {
+      // x1 <= x2 になるよう整理
+      if (x1 > x2) {
+        do Screen.drawHorizontalLine(x2, x1, y1);
+      } else {
+        do Screen.drawHorizontalLine(x1, x2, y1);
+      }
+      return;
+    }
+
+    // 垂直線の特別処理
+    if (x1 = x2) {
+      // y1 <= y2 になるよう整理
+      if (y1 > y2) {
+        let a = y2;
+        while (~(a > y1)) {
+          do Screen.drawPixel(x1, a);
+          let a = a + 1;
+        }
+      } else {
+        let a = y1;
+        while (~(a > y2)) {
+          do Screen.drawPixel(x1, a);
+          let a = a + 1;
+        }
+      }
+      return;
+    }
+
+    // 斜め線: Bresenhamのアルゴリズム
+    // dx, dy は移動量の絶対値
+    // stepA: x方向の進む向き (+1 または -1)
+    // stepB: y方向の進む向き (+1 または -1)
+    let dx = Math.abs(x2 - x1);
+    let dy = Math.abs(y2 - y1);
+
+    if (x2 > x1) {
+      let stepA = 1;
+    } else {
+      let stepA = -1;
+    }
+
+    if (y2 > y1) {
+      let stepB = 1;
+    } else {
+      let stepB = -1;
+    }
+
+    // a: 現在のx方向の累積移動量（0からdxまで）
+    // b: 現在のy方向の累積移動量（0からdyまで）
+    // diff: 理想直線からのずれを追跡する変数
+    //   diff = (a * dy) - (b * dx) の代わりに差分更新で管理
+    //   diff < 0 → x方向に進む（a++, diff += dy）
+    //   diff >= 0 → y方向に進む（b++, diff -= dx）
+    let a = 0;
+    let b = 0;
+    let diff = 0;
+
+    // a <= dx かつ b <= dy の間ループ
+    while (~(a > dx) & ~(b > dy)) {
+      do Screen.drawPixel(x1 + (a * stepA), y1 + (b * stepB));
+
+      if (diff < 0) {
+        let a = a + 1;
+        let diff = diff + dy;
+      } else {
+        let b = b + 1;
+        let diff = diff - dx;
+      }
+    }
+    return;
+  }
+
+  /** x1からx2まで水平線を描画する（x1 <= x2 前提）。
+    *
+    *  【ワード単位の高速描画】
+    *  水平線はワード境界を利用して高速化できる。
+    *  - 左端の端数ビット: drawPixelで1ビットずつ描画
+    *  - 中間の完全なワード: Memory.pokeで16ビットまとめて描画
+    *  - 右端の端数ビット: drawPixelで1ビットずつ描画
+    *
+    *  例: x1=5, x2=45, y=10 の場合
+    *  ワード0: ビット5〜15 → 端数（drawPixel）
+    *  ワード1: ビット0〜15 → 完全ワード（Memory.poke）
+    *  ワード2: ビット0〜13 → 端数（drawPixel）
+    */
+  function void drawHorizontalLine(int x1, int x2, int y) {
+    var int startAddr, endAddr, addr, x;
+
+    // x1とx2が同じワードに属する場合は、単純にdrawPixelでループ
+    if ((x1 / 16) = (x2 / 16)) {
+      let x = x1;
+      while (~(x > x2)) {
+        do Screen.drawPixel(x, y);
+        let x = x + 1;
+      }
+      return;
+    }
+
+    // 左端の端数ビット: x1からワード境界まで1ビットずつ描画
+    // ワード境界 = 次のワードの先頭 = (x1/16 + 1) * 16
+    let x = x1;
+    while (~((x & 15) = 0)) {
+      do Screen.drawPixel(x, y);
+      let x = x + 1;
+    }
+
+    // 中間の完全なワード: ワード単位で一括描画
+    // x は今ワード境界にいる。x2が属するワードの手前まで一括処理。
+    // colorがtrue(黒)なら全ビット1(-1 = 1111111111111111)
+    // colorがfalse(白)なら全ビット0(0 = 0000000000000000)
+    let startAddr = 16384 + (y * 16) + (x / 16);
+    let endAddr = 16384 + (y * 16) + (x2 / 16);
+
+    let addr = startAddr;
+    while (addr < endAddr) {
+      if (color) {
+        do Memory.poke(addr, -1);
+      } else {
+        do Memory.poke(addr, 0);
+      }
+      let addr = addr + 1;
+    }
+
+    // 右端の端数ビット: 最後のワードの先頭からx2まで1ビットずつ描画
+    let x = endAddr - 16384 - (y * 16);
+    let x = x * 16;  // ワードアドレスをピクセル座標に変換
+    while (~(x > x2)) {
+      do Screen.drawPixel(x, y);
+      let x = x + 1;
+    }
+    return;
+  }
+
+  /** 左上(x1,y1)、右下(x2,y2)の塗りつぶし矩形を描画する。
+    *  y1からy2までの各行に水平線を描画することで実現する。 */
+  function void drawRectangle(int x1, int y1, int x2, int y2) {
+    var int y;
+
+    let y = y1;
+    while (~(y > y2)) {
+      do Screen.drawHorizontalLine(x1, x2, y);
+      let y = y + 1;
+    }
+    return;
+  }
+
+  /** 中心(x,y)、半径r(<=181)の塗りつぶし円を描画する。
+    *
+    *  【アルゴリズム】
+    *  円の各水平スライスを水平線として描画する。
+    *  y座標がy-rからy+rまでの各行dyについて:
+    *    dx = sqrt(r² - dy²) を計算
+    *    (x-dx, y+dy) から (x+dx, y+dy) まで水平線を描画
+    *
+    *  【r <= 181 の制約】
+    *  r² を計算する際、r > 181 だと r² > 32767 となり
+    *  16ビット符号付き整数のオーバーフローが発生する。
+    *  181² = 32761 は範囲内、182² = 33124 は範囲外。 */
+  function void drawCircle(int x, int y, int r) {
+    var int dy, dx, rSquared;
+
+    // r <= 181 のチェック（オーバーフロー防止）
+    if (r > 181) {
+      let r = 181;
+    }
+
+    let rSquared = r * r;
+    let dy = -r;
+
+    // dy = -r から r まで、各行について水平線を描画
+    while (~(dy > r)) {
+      // dx = sqrt(r² - dy²)
+      // この行での円の半幅を計算する
+      let dx = Math.sqrt(rSquared - (dy * dy));
+
+      // (x - dx) から (x + dx) まで水平線を描画
+      do Screen.drawHorizontalLine(x - dx, x + dx, y + dy);
+
+      let dy = dy + 1;
+    }
+    return;
+  }
+}

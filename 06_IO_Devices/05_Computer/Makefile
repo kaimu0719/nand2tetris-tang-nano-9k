@@ -1,4 +1,12 @@
 ASM = ruby ../../tools/Assembler/main.rb
+JACK_COMPILER = ruby ../../tools/JackCompiler/main.rb
+VM_TRANSLATOR = ruby ../../tools/VMTranslator/main.rb
+
+# Instruction ROM size (ROM_DEPTH in Computer.v)
+ROM_DEPTH = 16384
+
+# Rebuild Jack programs when a program, Jack OS or a tool changes
+JACK_DEPS = $(wildcard jack/*/*.jack ../../tools/JackOS/*.jack ../../tools/*/*.rb)
 
 sim: sim-echo sim-screen
 
@@ -16,11 +24,29 @@ screen: screen.hack
 echo: echo.hack
 	./build.sh echo.hack
 
+# Build jack/hello or jack/blocks with Jack OS and write it to the board
+hello: hello.hack
+	./build.sh hello.hack
+blocks: blocks.hack
+	./build.sh blocks.hack
+
 # Assemble .asm -> .hack
 %.hack: ../../04_Machine_Language/%.asm
 	$(ASM) $< && mv ../../04_Machine_Language/$@ .
 
+# Compile jack/NAME/*.jack together with Jack OS -> NAME.hack
+%.hack: jack/%/Main.jack $(JACK_DEPS)
+	mkdir -p build/$*
+	cp ../../tools/JackOS/*.jack jack/$*/*.jack build/$*
+	$(JACK_COMPILER) build/$*
+	$(VM_TRANSLATOR) build/$*
+	$(ASM) build/$*/$*.asm
+	@size=$$(wc -l < build/$*/$*.hack); \
+	echo "$*:$$size / $(ROM_DEPTH) instructions"; \
+	if [ $$size -gt $(ROM_DEPTH) ]; then echo "Error: program does not fit in ROM"; exit 1; fi
+	mv build/$*/$*.hack $@
+
 clean:
 	rm -f *.out *.vcd *.hack *.json *.fs yosys.log
 
-.PHONY: sim sim-screen sim-echo screen echo clean
+.PHONY: sim sim-screen sim-echo screen echo hello blocks clean

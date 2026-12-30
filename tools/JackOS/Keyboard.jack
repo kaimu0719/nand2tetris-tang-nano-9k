@@ -1,0 +1,129 @@
+/**
+ * キーボードからのユーザー入力を処理するライブラリ。
+ */
+class Keyboard {
+
+  // キーボードのメモリマップアドレス
+  // Hack コンピュータではキーボードは RAM[24576] にマップされている。
+  // 押されているキーの文字コードがこのアドレスに格納される。
+  // キーが押されていない場合は 0 が格納される。
+
+  /** キーボードを初期化する。 */
+  function void init() {
+      return;
+  }
+
+  /**
+  * 現在キーボードで押されているキーの文字を返す。
+  * キーが押されていない場合は 0 を返す。
+  *
+  * 認識するキー一覧:
+  * ASCII文字全般、および以下の特殊キー:
+  * 改行        = 128 = String.newline()
+  * バックスペース = 129 = String.backspace()
+  * 左矢印       = 130
+  * 上矢印       = 131
+  * 右矢印       = 132
+  * 下矢印       = 133
+  * Home        = 134
+  * End         = 135
+  * Page Up     = 136
+  * Page Down   = 137
+  * Insert      = 138
+  * Delete      = 139
+  * ESC         = 140
+  * F1 - F12    = 141 - 152
+  */
+  function char keyPressed() {
+    // RAM[24576] にはキーボードレジスタの値が格納されている。
+    // Memory.peek() でそのアドレスの値を読み取る。
+    return Memory.peek(24576);
+  }
+
+  /**
+  * キーボードでキーが押されて離されるまで待ち、
+  * そのキーをスクリーンにエコーし、押されたキーの文字を返す。
+  */
+  function char readChar() {
+    var char key;
+
+    // キーが押されるまでポーリングで待機する
+    while (Keyboard.keyPressed() = 0) {}
+
+    // 押されているキーを記録する
+    let key = Keyboard.keyPressed();
+
+    // キーが離されるまでポーリングで待機する
+    while (~(Keyboard.keyPressed() = 0)) {}
+
+    // キーをスクリーンにエコーする
+    do Output.printChar(key);
+
+    return key;
+  }
+
+  /**
+  * メッセージをスクリーンに表示し、改行が検出されるまで
+  * キーボードから入力されたテキストを読み取り、スクリーンにエコーし、
+  * その値を返す。バックスペースも処理する。
+  */
+  function String readLine(String message) {
+    var String result;
+    var char key;
+
+    // メッセージをスクリーンに表示する
+    do Output.printString(message);
+
+    // 入力文字を格納する文字列を確保する(最大64文字)
+    let result = String.new(64);
+
+    while (true) {
+      // 1文字読み取る(readChar内でエコーされる)
+      let key = Keyboard.readChar();
+
+      if (key = String.newLine()) {
+        // 改行: 入力終了。結果を返す。
+        return result;
+      } else {
+        if (key = String.backSpace()) {
+          // バックスペース処理:
+          // readChar() がバックスペースキーを印刷不可能文字として
+          // エコーしているので、まずその文字を消去する。
+          do Output.backSpace();
+          if (result.length() > 0) {
+            // 直前に入力した文字も文字列と画面から消す
+            do result.eraseLastChar();
+            do Output.backSpace();
+          }
+        } else {
+          // 通常の文字: 文字列に追加する(エコーは readChar() 内で済んでいる)
+          do result.appendChar(key);
+        }
+      }
+    }
+
+    // ここには到達しないが、Jack言語の仕様上 return が必要
+    return result;
+  }
+
+  /**
+  * メッセージをスクリーンに表示し、改行が検出されるまで
+  * キーボードから入力されたテキストを読み取り、スクリーンにエコーし、
+  * その整数値を返す。バックスペースも処理する。
+  */
+  function int readInt(String message) {
+    var String line;
+    var int result;
+
+    // readLine() で文字列として読み取る
+    let line = Keyboard.readLine(message);
+
+    // 文字列を整数に変換する
+    let result = line.intValue();
+
+    // 使い終わった文字列を解放する
+    do line.dispose();
+
+    return result;
+  }
+}

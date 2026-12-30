@@ -1,0 +1,55 @@
+/**
+ * hello: LCDに文字を表示し、S2ボタンを押した回数を数えるサンプル。
+ *
+ * 実行方法: 06_IO_Devices/05_Computer で make hello
+ *
+ * - 起動すると文字を表示し、終わったらLEDを全部点灯する。
+ * - S2を押して離すたびに、画面の数字を1増やし、LEDにも2進数で表示する。
+ * - S1を押すとリセットされ、最初からやり直す。
+ */
+class Main {
+
+  function void main() {
+    var int count;
+
+    // リセットしても画面メモリは消えないので、最初に消す。
+    do Screen.clearScreen();
+
+    do Output.printString("Hello, Tang Nano 9K!");
+    do Output.moveCursor(2, 0);
+    do Output.printString("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    do Output.println();
+    do Output.printString("abcdefghijklmnopqrstuvwxyz");
+    do Output.println();
+    // 1行はちょうど30文字。右端の0まで見えれば、表示範囲は正しい。
+    do Output.printString("123456789012345678901234567890");
+    do Output.moveCursor(6, 0);
+    do Output.printString("S2 count: 0");
+    do Main.setLed(63); // 表示完了の合図(全点灯)
+
+    let count = 0;
+    while (true) {
+      do Main.waitButton();
+      let count = count + 1;
+      do Output.moveCursor(6, 10);
+      do Output.printInt(count);
+      do Main.setLed(count);
+    }
+    return;
+  }
+
+  /** S2が押されて離されるまで待つ。S2はキーボードのbit0につながっている。 */
+  function void waitButton() {
+    while (Keyboard.keyPressed() = 0) {}
+    do Sys.wait(20); // 接点の振動(チャタリング)を無視する
+    while (~(Keyboard.keyPressed() = 0)) {}
+    do Sys.wait(20);
+    return;
+  }
+
+  /** LEDに値の下位6bitを表示する。 */
+  function void setLed(int value) {
+    do Memory.poke(4096, value);
+    return;
+  }
+}

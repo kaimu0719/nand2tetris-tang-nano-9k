@@ -1,6 +1,6 @@
 /**
  * Hack Computer for Tang Nano 9K:
- *   ROM      : instruction memory (up to 4K instructions)
+ *   ROM      : instruction memory (up to 16K instructions)
  *   CPU      : Hack CPU
  *   Memory   : data memory (RAM 4K + Screen 8K, hybrid I/O bus)
  *
@@ -17,6 +17,8 @@
 
 module Computer #(
   parameter ROM_FILE = "",
+  parameter ROM_DEPTH = 16384,
+  parameter ROM_ADDR_BITS = 14,
   parameter RAM_DEPTH = 4096,
   parameter RAM_ADDR_BITS = 12,
   parameter SCR_DEPTH = 4096,
@@ -51,14 +53,14 @@ module Computer #(
 
   // --- ROM (Instruction Memory) ---
   (* ram_style = "block" *)
-  reg [15:0] rom [0:4095];
+  reg [15:0] rom [0:ROM_DEPTH-1];
   initial if (ROM_FILE != "") $readmemb(ROM_FILE, rom);
 
   wire [14:0] pc;
 
   reg [15:0] instruction;
   always @(posedge clk) begin
-    instruction <= rom[pc[11:0]];
+    instruction <= rom[pc[ROM_ADDR_BITS-1:0]];
   end
 
   // --- CPU ---
