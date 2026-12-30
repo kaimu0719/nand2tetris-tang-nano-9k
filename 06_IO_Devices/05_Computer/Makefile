@@ -24,9 +24,11 @@ screen: screen.hack
 echo: echo.hack
 	./build.sh echo.hack
 
-# Build jack/hello with Jack OS and write it to the board
+# Build jack/hello or jack/blocks with Jack OS and write it to the board
 hello: hello.hack
 	./build.sh hello.hack
+blocks: blocks.hack
+	./build.sh blocks.hack
 
 # Assemble .asm -> .hack
 %.hack: ../../04_Machine_Language/%.asm
@@ -47,4 +49,4 @@ hello: hello.hack
 clean:
 	rm -f *.out *.vcd *.hack *.json *.fs yosys.log
 
-.PHONY: sim sim-screen sim-echo screen echo hello clean
+.PHONY: sim sim-screen sim-echo screen echo hello blocks clean

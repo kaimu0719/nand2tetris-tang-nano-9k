@@ -1,0 +1,124 @@
+/**
+ * blocks: 盤面にブロックをマス単位で描き、S2ボタンで動かすサンプル。
+ *
+ * 実行方法: 06_IO_Devices/05_Computer で make blocks
+ *
+ * - T字のブロックが左上に出て、描き終わるとLEDが全部点灯する。
+ * - S2を押すと、ブロックが右に1マス進む。右端まで行くと次の行の左端に移る。
+ *   一番下まで行くと、最初の位置に戻る。
+ * - S2を押し続けると、連続で動く。
+ * - 盤面の下に積んであるブロックは、何をしても変わらない。
+ * - S1を押すとリセットされ、最初からやり直す。
+ */
+class Main {
+
+  // 動かすブロックの位置。row は上の行、column は左の列。
+  static int row, column;
+
+  // column の位置に対応するビット(column が1増えると2倍になる)
+  static int bit;
+
+  // 動かした回数
+  static int steps;
+
+  function void main() {
+    // リセットしても画面メモリは消えないので、最初に消す。
+    do Screen.clearScreen();
+    do Board.init();
+    do Main.addPile();
+
+    do Output.moveCursor(1, 24);
+    do Output.printString("STEP");
+
+    let steps = 0;
+    let row = 0;
+    let column = 0;
+    let bit = 1;
+    do Main.putBlock();
+    do Main.show();
+    do Memory.poke(4096, 63); // 表示完了の合図(LED全点灯)
+
+    while (true) {
+      while (Keyboard.keyPressed() = 0) {}
+      do Main.step();
+      do Sys.wait(50); // 接点の振動(チャタリング)を無視する
+      do Main.repeatWhileHeld();
+      do Sys.wait(50);
+    }
+    return;
+  }
+
+  /** S2が押されている間、ブロックを動かし続ける。離されたら戻る。 */
+  function void repeatWhileHeld() {
+    var int delay;
+
+    let delay = 900; // 連続で動き始めるまでの時間(約0.4秒)
+    while (Main.isHeld(delay)) {
+      do Main.step();
+      let delay = 150; // 次に動くまでの時間(約0.07秒)
+    }
+    return;
+  }
+
+  /** duration の間 S2 が押され続けたら true、途中で離されたら false を返す。 */
+  function boolean isHeld(int duration) {
+    while (duration > 0) {
+      if (Keyboard.keyPressed() = 0) {
+        return false;
+      }
+      do Sys.wait(1);
+      let duration = duration - 1;
+    }
+    return true;
+  }
+
+  /** ブロックを1マス進めて、画面を更新する。 */
+  function void step() {
+    do Main.removeBlock();
+
+    let column = column + 1;
+    let bit = bit + bit;
+    if (column > 7) { // 幅3マスなので、左の列は7まで
+      let column = 0;
+      let bit = 1;
+      let row = row + 1;
+      if (row > 16) { // 高さ2マスで、下の2行には積んだブロックがある
+        let row = 0;
+      }
+    }
+
+    do Main.putBlock();
+    let steps = steps + 1;
+    do Main.show();
+    return;
+  }
+
+  // T字のブロック:  .#.
+  //                ###
+  function void putBlock() {
+    do Board.add(row, bit + bit);
+    do Board.add(row + 1, bit + bit + bit + bit + bit + bit + bit); // bit * 7
+    return;
+  }
+
+  function void removeBlock() {
+    do Board.remove(row, bit + bit);
+    do Board.remove(row + 1, bit + bit + bit + bit + bit + bit + bit);
+    return;
+  }
+
+  // 盤面と、動かした回数を表示する。
+  function void show() {
+    do Board.refresh();
+    do Output.moveCursor(2, 24);
+    do Output.printInt(steps);
+    return;
+  }
+
+  // 盤面の下の2行にブロックを積む。
+  function void addPile() {
+    do Board.add(18, 819);  // ##..##..##
+    do Board.add(19, 1007); // ####.#####
+    return;
+  }
+}
