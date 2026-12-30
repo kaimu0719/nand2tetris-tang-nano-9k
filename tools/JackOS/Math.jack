@@ -7,6 +7,7 @@
 class Math {
     static int n;             // 2の補数整数の表現に使われるビット数
     static Array powersOfTwo; // 2^0, 2^1, 2^2,..., 2^(n-1) を格納する
+    static int remainder;     // divideHelperが計算中の余り
 
     // Mathライブラリを初期化する。
     function void init() {
@@ -84,6 +85,19 @@ class Math {
     }
 
     /** x / y の整数部分を返す（x, yは非負整数）。divide()からのみ呼ばれる。
+     *  戻ったとき、remainder には x を y で割った余りが入っている。
+     *
+     *  【考え方】
+     *  x を 2y で割った商が q、余りが r なら、x = q * 2y + r = 2q * y + r。
+     *  つまり x を y で割った商は 2q で、r の中に y がもう1つ入るなら 2q + 1 になる。
+     *  余りを remainder に残しておけば、q * y を計算し直す必要がないので、
+     *  時間のかかる掛け算を使わず、足し算と引き算だけで計算できる。
+     *
+     *  例: 13 / 3
+     *    yを2倍していく: 3 → 6 → 12 → 24(13より大きいので打ち切り。商0、余り13)
+     *    y=12: 商0*2=0、余り13に12が入る   → 商1、余り1
+     *    y=6 : 商1*2=2、余り1に6は入らない → 商2、余り1
+     *    y=3 : 商2*2=4、余り1に3は入らない → 商4、余り1
      *
      *  【オーバーフロー検出】
      *  再帰のたびにyを2倍していくため、やがて16ビットの上限を超えて
@@ -92,20 +106,22 @@ class Math {
     function int divideHelper(int x, int y) {
       var int q;
 
-      // yがxより大きい、またはyがオーバーフローして負になった場合は0を返す
+      // yがxより大きい、またはyがオーバーフローして負になった場合は、商0、余りx
       if ((y > x) | (y < 0)) {
+        let remainder = x;
         return 0;
       }
 
-      // yを2倍して再帰し、商 q を求める
+      // yを2倍して再帰し、商 q と余り remainder を求める
       let q = Math.divideHelper(x, y + y);
+      let q = q + q;
 
-      // 余りを見て 2*q か 2*q+1 を返す
-      if ((x - (2 * q * y)) < y) {
-        return 2 * q;
-      } else {
-        return 2 * q + 1;
+      // 余りの中にyがもう1つ入るなら、商を1増やして余りからyを引く
+      if (~(remainder < y)) {
+        let remainder = remainder - y;
+        let q = q + 1;
       }
+      return q;
     }
 
     /** xの平方根の整数部分を返す。 */
