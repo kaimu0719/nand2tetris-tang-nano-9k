@@ -23,6 +23,7 @@ class String {
     /** この文字列を破棄する */
     method void dispose() {
         do str.dispose(); // Array.disposeを呼んでいる。
+        do Memory.deAlloc(this); // 文字列オブジェクト自身(フィールド3ワード)も解放する。
         return;
     }
 
