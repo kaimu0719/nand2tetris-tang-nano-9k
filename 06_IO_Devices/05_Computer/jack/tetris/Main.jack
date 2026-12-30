@@ -3,19 +3,20 @@
  *
  * 実行方法: 06_IO_Devices/05_Computer で make tetris
  *
- * - パソコンのシリアル端末(115200 baud)で、何かキーを押すと始まる。
+ * - パソコンのシリアル端末(115200 baud)で、Enterを押すと始まる。
  * - a: 左  d: 右  w: 右に回す  s: 1マス下げる (小文字だけ)
  * - S1を押すとリセットされ、最初からやり直す。
  *
- * 横一列がそろうと消える。得点は、一度に1行で10点、2行で30点、3行で50点、4行で80点。
- *
- * まだ作っていないもの: ゲームオーバーの表示。
- * ブロックが一番上まで積み上がったら、盤面と得点を最初に戻して続ける。
+ * - 横一列がそろうと消える。得点は、一度に1行で10点、2行で30点、3行で50点、4行で80点。
+ * - 次のブロックを出す場所がなくなるとゲームオーバー。Enterでもう一度遊べる。
  */
 class Main {
 
   // 最後に1マス落ちてからの時間(ミリ秒)
   static int elapsed;
+
+  // 遊んでいる間は true、ゲームオーバーになったら false
+  static boolean playing;
 
   function void main() {
     // リセットしても画面メモリは消えないので、最初に消す。
@@ -23,16 +24,52 @@ class Main {
     do Board.init();
     do Piece.init();
     do Random.init();
-    do Main.showText();
+    do Main.showHelp();
     do Score.init();
 
     do Uart.read(); // リセット前に届いていた文字を捨てる
     do Memory.poke(4096, 63); // 準備完了の合図(LED全点灯)
-    do Main.waitStart();
 
-    let elapsed = 0;
-    do Main.nextPiece();
     while (true) {
+      do Main.waitStart();
+      do Main.play();
+    }
+    return;
+  }
+
+  /** Enterが押されるまで待つ。待った時間を乱数の種にする。 */
+  function void waitStart() {
+    var int time;
+    var char key;
+
+    do Main.showText(20, "PRESS");
+    do Main.showText(21, "ENTER");
+
+    let time = 0;
+    let key = 0;
+    // 端末によって、Enterは13か10のどちらかで届く
+    while (~((key = 13) | (key = 10))) {
+      let key = Uart.read();
+      let time = time + 1;
+    }
+    do Random.stir(time);
+
+    do Main.showText(17, "    ");
+    do Main.showText(18, "    ");
+    do Main.showText(20, "     ");
+    do Main.showText(21, "     ");
+    return;
+  }
+
+  /** 1回分のゲーム。ゲームオーバーになったら戻る。 */
+  function void play() {
+    do Board.clear();
+    do Score.reset();
+    let elapsed = 0;
+    let playing = true;
+    do Main.nextPiece();
+
+    while (playing) {
       do Main.handleKey(Uart.read());
       do Sys.wait(1);
       let elapsed = elapsed + 1;
@@ -40,18 +77,9 @@ class Main {
         do Main.fall();
       }
     }
-    return;
-  }
 
-  /** キーが押されるまで待つ。待った時間を乱数の種にする。 */
-  function void waitStart() {
-    var int time;
-
-    let time = 0;
-    while (Uart.read() = 0) {
-      let time = time + 1;
-    }
-    do Random.stir(time);
+    do Main.showText(17, "GAME");
+    do Main.showText(18, "OVER");
     return;
   }
 
@@ -95,31 +123,30 @@ class Main {
     return;
   }
 
-  /** 次のブロックを出す。出す場所が空いていなければ、盤面と得点を最初に戻してから出す。 */
+  /** 次のブロックを出す。出す場所が空いていなければゲームオーバーにする。 */
   function void nextPiece() {
-    var int kind;
-
-    let kind = Random.nextKind();
-    if (~Piece.spawn(kind)) {
-      do Board.clear();
-      do Score.reset();
-      do Piece.spawn(kind);
-    }
+    let playing = Piece.spawn(Random.nextKind());
+    do Board.refresh(); // 出せなかったときも、消した行を画面に反映する
     return;
   }
 
   // 盤面の右側に、題名とキーの説明を表示する。
-  function void showText() {
-    do Output.moveCursor(1, 24);
-    do Output.printString("TETRIS");
-    do Output.moveCursor(4, 24);
-    do Output.printString("a <-");
-    do Output.moveCursor(5, 24);
-    do Output.printString("d ->");
-    do Output.moveCursor(6, 24);
-    do Output.printString("w turn");
-    do Output.moveCursor(7, 24);
-    do Output.printString("s down");
+  function void showHelp() {
+    do Main.showText(1, "TETRIS");
+    do Main.showText(4, "a <-");
+    do Main.showText(5, "d ->");
+    do Main.showText(6, "w turn");
+    do Main.showText(7, "s down");
+    return;
+  }
+
+  // 盤面の右側の row 行目に文字列を表示する。
+  // 文字列は "..." と書いた場所を通るたびに新しく作られるので、表示したら解放する。
+  // 解放しないと、ゲームをやり直すたびにメモリが減っていく。
+  function void showText(int row, String text) {
+    do Output.moveCursor(row, 24);
+    do Output.printString(text);
+    do text.dispose();
     return;
   }
 }
