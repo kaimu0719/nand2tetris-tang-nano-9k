@@ -1,0 +1,198 @@
+/**
+ * 落ちてくるブロック。
+ *
+ * 形は、size×size マスの正方形の枠に入れて持つ。
+ * shape[0] が枠の一番上の行で、bit0 が枠の左端の列。
+ *
+ *   例: T字 (size = 3)
+ *     .#.   shape[0] = 2
+ *     ###   shape[1] = 7
+ *     ...   shape[2] = 0
+ *
+ * 落ちている間も、ブロックは盤面(Board)に置いてある。
+ * 動かすときは一度取り除き、動かした先が空いているか調べてから置き直す。
+ */
+class Piece {
+
+  static Array shape;
+  static int size;
+
+  // 回転した形を作るための作業用。回転できたら shape と入れ替える
+  static Array rotated;
+
+  // 枠の左上の位置。column は Board のビットの番号(盤面の左端の列が3)
+  static int row, column;
+
+  function void init() {
+    let shape = Array.new(4);
+    let rotated = Array.new(4);
+    return;
+  }
+
+  /** 新しいブロックを一番上に出す。場所が空いていなければ、出さずに false を返す。 */
+  function boolean spawn(int kind) {
+    do Piece.setShape(kind);
+    let row = 0;
+    let column = 6;
+    if (size = 2) {
+      let column = 7; // 幅2マスのブロックを中央に出す
+    }
+
+    if (~Piece.fits(shape, row, column)) {
+      return false;
+    }
+    do Piece.put();
+    do Board.refresh();
+    return true;
+  }
+
+  /** ブロックを動かす。動かせなければ、そのままで false を返す。 */
+  function boolean move(int rowStep, int columnStep) {
+    var boolean moved;
+
+    do Piece.remove();
+    let moved = Piece.fits(shape, row + rowStep, column + columnStep);
+    if (moved) {
+      let row = row + rowStep;
+      let column = column + columnStep;
+    }
+    do Piece.put();
+    do Board.refresh();
+    return moved;
+  }
+
+  /**
+   * ブロックを右に90度回す。
+   * 壁や他のブロックに当たるときは左右に1マスずらして試し、だめなら回さない。
+   * 長さ4の棒は、壁際だと2マスずらさないと回せないことがある。
+   */
+  function void rotate() {
+    do Piece.makeRotated();
+    do Piece.remove();
+    if (~Piece.tryRotated(0)) {
+      if (~Piece.tryRotated(1)) {
+        if (~Piece.tryRotated(-1)) {
+          if (size = 4) {
+            if (~Piece.tryRotated(2)) {
+              do Piece.tryRotated(-2);
+            }
+          }
+        }
+      }
+    }
+    do Piece.put();
+    do Board.refresh();
+    return;
+  }
+
+  // 回転した形を columnStep だけずらした位置に置けるなら、形と位置を変えて true を返す。
+  function boolean tryRotated(int columnStep) {
+    var Array old;
+
+    if (~Piece.fits(rotated, row, column + columnStep)) {
+      return false;
+    }
+    let old = shape;
+    let shape = rotated;
+    let rotated = old;
+    let column = column + columnStep;
+    return true;
+  }
+
+  // shape を右に90度回した形を rotated に作る。
+  // 回した後の row行 column列 には、回す前の (size - 1 - column)行 row列 のマスが来る。
+  function void makeRotated() {
+    var int toRow, toBit, fromRow, fromBit, line;
+
+    let toRow = 0;
+    let fromBit = 1;
+    while (toRow < size) {
+      let line = 0;
+      let toBit = 1;
+      let fromRow = size - 1;
+      while (~(fromRow < 0)) {
+        if (~((shape[fromRow] & fromBit) = 0)) {
+          let line = line | toBit;
+        }
+        let toBit = toBit + toBit;
+        let fromRow = fromRow - 1;
+      }
+      let rotated[toRow] = line;
+      let toRow = toRow + 1;
+      let fromBit = fromBit + fromBit;
+    }
+    return;
+  }
+
+  // lines の形のブロックを、指定した位置に置けるなら true を返す。
+  function boolean fits(Array lines, int atRow, int atColumn) {
+    var int i;
+
+    if (atColumn < 0) {
+      return false;
+    }
+    let i = 0;
+    while (i < size) {
+      if (~Board.isFree(atRow + i, Piece.shift(lines[i], atColumn))) {
+        return false;
+      }
+      let i = i + 1;
+    }
+    return true;
+  }
+
+  // 今の位置で、盤面にブロックを置く。
+  function void put() {
+    var int i;
+
+    let i = 0;
+    while (i < size) {
+      do Board.add(row + i, Piece.shift(shape[i], column));
+      let i = i + 1;
+    }
+    return;
+  }
+
+  // 盤面からブロックを取り除く。
+  function void remove() {
+    var int i;
+
+    let i = 0;
+    while (i < size) {
+      do Board.remove(row + i, Piece.shift(shape[i], column));
+      let i = i + 1;
+    }
+    return;
+  }
+
+  // line を count 列だけ右にずらす(1列ずらすごとに2倍になる)。
+  function int shift(int line, int count) {
+    while (count > 0) {
+      let line = line + line;
+      let count = count - 1;
+    }
+    return line;
+  }
+
+  // 種類(0~6)に応じて、最初の向きの形を入れる。
+  function void setShape(int kind) {
+    if (kind = 0) { do Piece.setLines(4, 0, 15); } // I: .... ####
+    if (kind = 1) { do Piece.setLines(2, 3, 3); }  // O: ## ##
+    if (kind = 2) { do Piece.setLines(3, 2, 7); }  // T: .#. ###
+    if (kind = 3) { do Piece.setLines(3, 6, 3); }  // S: .## ##.
+    if (kind = 4) { do Piece.setLines(3, 3, 6); }  // Z: ##. .##
+    if (kind = 5) { do Piece.setLines(3, 1, 7); }  // J: #.. ###
+    if (kind = 6) { do Piece.setLines(3, 4, 7); }  // L: ..# ###
+    return;
+  }
+
+  // どの種類も、最初の向きでは上の2行だけにマスがある。
+  function void setLines(int newSize, int line0, int line1) {
+    let size = newSize;
+    let shape[0] = line0;
+    let shape[1] = line1;
+    let shape[2] = 0;
+    let shape[3] = 0;
+    return;
+  }
+}

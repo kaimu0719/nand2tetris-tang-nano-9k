@@ -1,0 +1,152 @@
+/**
+ * tetris: パソコンのキーで遊ぶテトリス。
+ *
+ * 実行方法: 06_IO_Devices/05_Computer で make tetris
+ *
+ * - パソコンのシリアル端末(115200 baud)で、Enterを押すと始まる。
+ * - a: 左  d: 右  w: 右に回す  s: 1マス下げる (小文字だけ)
+ * - S1を押すとリセットされ、最初からやり直す。
+ *
+ * - 横一列がそろうと消える。得点は、一度に1行で10点、2行で30点、3行で50点、4行で80点。
+ * - 次のブロックを出す場所がなくなるとゲームオーバー。Enterでもう一度遊べる。
+ */
+class Main {
+
+  // 最後に1マス落ちてからの時間(ミリ秒)
+  static int elapsed;
+
+  // 遊んでいる間は true、ゲームオーバーになったら false
+  static boolean playing;
+
+  function void main() {
+    // リセットしても画面メモリは消えないので、最初に消す。
+    do Screen.clearScreen();
+    do Board.init();
+    do Piece.init();
+    do Random.init();
+    do Main.showHelp();
+    do Score.init();
+
+    do Uart.read(); // リセット前に届いていた文字を捨てる
+    do Memory.poke(4096, 63); // 準備完了の合図(LED全点灯)
+
+    while (true) {
+      do Main.waitStart();
+      do Main.play();
+    }
+    return;
+  }
+
+  /** Enterが押されるまで待つ。待った時間を乱数の種にする。 */
+  function void waitStart() {
+    var int time;
+    var char key;
+
+    do Main.showText(20, "PRESS");
+    do Main.showText(21, "ENTER");
+
+    let time = 0;
+    let key = 0;
+    // 端末によって、Enterは13か10のどちらかで届く
+    while (~((key = 13) | (key = 10))) {
+      let key = Uart.read();
+      let time = time + 1;
+    }
+    do Random.stir(time);
+
+    do Main.showText(17, "    ");
+    do Main.showText(18, "    ");
+    do Main.showText(20, "     ");
+    do Main.showText(21, "     ");
+    return;
+  }
+
+  /** 1回分のゲーム。ゲームオーバーになったら戻る。 */
+  function void play() {
+    do Board.clear();
+    do Score.reset();
+    let elapsed = 0;
+    let playing = true;
+    do Main.nextPiece();
+
+    while (playing) {
+      do Main.handleKey(Uart.read());
+      do Sys.wait(1);
+      let elapsed = elapsed + 1;
+      if (elapsed > 499) { // 0.5秒ごとに1マス落ちる
+        do Main.fall();
+      }
+    }
+
+    do Main.showText(17, "GAME");
+    do Main.showText(18, "OVER");
+    return;
+  }
+
+  /** 届いた文字に応じてブロックを動かす。0やほかの文字なら何もしない。 */
+  function void handleKey(char key) {
+    if (key = 0) {
+      return;
+    }
+    do Random.stir(elapsed);
+
+    if (key = 97) { // a: 左
+      do Piece.move(0, -1);
+    }
+    if (key = 100) { // d: 右
+      do Piece.move(0, 1);
+    }
+    if (key = 119) { // w: 回す
+      do Piece.rotate();
+    }
+    if (key = 115) { // s: 下
+      if (Piece.move(1, 0)) {
+        let elapsed = 0;
+      }
+    }
+    return;
+  }
+
+  /** ブロックを1マス落とす。落とせなければその場に固定して、次のブロックを出す。 */
+  function void fall() {
+    var int removed;
+
+    let elapsed = 0;
+    if (~Piece.move(1, 0)) {
+      // 落ちている間も盤面に置いてあるので、動かすのをやめるだけで固定される
+      let removed = Board.removeFullRows();
+      if (removed > 0) {
+        do Score.addLines(removed);
+      }
+      do Main.nextPiece();
+    }
+    return;
+  }
+
+  /** 次のブロックを出す。出す場所が空いていなければゲームオーバーにする。 */
+  function void nextPiece() {
+    let playing = Piece.spawn(Random.nextKind());
+    do Board.refresh(); // 出せなかったときも、消した行を画面に反映する
+    return;
+  }
+
+  // 盤面の右側に、題名とキーの説明を表示する。
+  function void showHelp() {
+    do Main.showText(1, "TETRIS");
+    do Main.showText(4, "a <-");
+    do Main.showText(5, "d ->");
+    do Main.showText(6, "w turn");
+    do Main.showText(7, "s down");
+    return;
+  }
+
+  // 盤面の右側の row 行目に文字列を表示する。
+  // 文字列は "..." と書いた場所を通るたびに新しく作られるので、表示したら解放する。
+  // 解放しないと、ゲームをやり直すたびにメモリが減っていく。
+  function void showText(int row, String text) {
+    do Output.moveCursor(row, 24);
+    do Output.printString(text);
+    do text.dispose();
+    return;
+  }
+}

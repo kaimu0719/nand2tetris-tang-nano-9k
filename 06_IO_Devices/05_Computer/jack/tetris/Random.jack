@@ -1,0 +1,63 @@
+/**
+ * 次に出すブロックの種類を決める乱数。
+ *
+ * このマシンには乱数の回路も時計もないので、キーが押されたタイミングを種にする。
+ * 人が押すタイミングはミリ秒単位では毎回違うので、遊ぶたびに違う順番になる。
+ */
+class Random {
+
+  // 乱数の元になる値
+  static int seed;
+
+  // まだ出していない種類。先頭から left 個が有効
+  static Array bag;
+  static int left;
+
+  function void init() {
+    let seed = 0;
+    let bag = Array.new(7);
+    let left = 0;
+    return;
+  }
+
+  /** キーが押されたときの時刻などの、予測できない値を混ぜる。 */
+  function void stir(int value) {
+    let seed = seed + value;
+    return;
+  }
+
+  /**
+   * 次に出すブロックの種類(0~6)を返す。
+   *
+   * 7種類を1つずつ袋に入れて、なくなるまで順番に取り出す。
+   * 毎回7種類から選ぶ方法と違って、同じ種類が続いたり、長く出なかったりしない。
+   */
+  function int nextKind() {
+    var int i, kind;
+
+    if (left = 0) {
+      while (left < 7) {
+        let bag[left] = left;
+        let left = left + 1;
+      }
+    }
+
+    let i = Random.below(left);
+    let kind = bag[i];
+
+    // 取り出した場所を、最後の1個で埋める
+    let left = left - 1;
+    let bag[i] = bag[left];
+    return kind;
+  }
+
+  // 0以上 n未満の乱数を返す。
+  function int below(int n) {
+    var int value;
+
+    // 線形合同法。16ビットからあふれた分は捨てられる
+    let seed = (seed * 25173) + 13849;
+    let value = seed & 32767; // 負の数にならないように符号のビットを消す
+    return value - ((value / n) * n);
+  }
+}
