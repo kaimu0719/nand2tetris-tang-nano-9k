@@ -62,6 +62,9 @@ class Screen {
       do Memory.poke(addr, 0);
       let addr = addr + 1;
     }
+
+    // Outputが覚えている文字も消す。
+    do Output.clearCells();
     return;
   }
 
