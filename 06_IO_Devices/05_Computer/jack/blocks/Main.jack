@@ -73,9 +73,9 @@ class Main {
   /** S2が押されたときの動作。離されるまで戻らない。 */
   function void handleButton() {
     do Main.step();
-    do Sys.wait(50); // 接点の振動(チャタリング)を無視する
+    do Sys.wait(20); // 接点の振動(チャタリング)を無視する
     do Main.repeatWhileHeld();
-    do Sys.wait(50);
+    do Sys.wait(20);
     return;
   }
 
@@ -83,15 +83,15 @@ class Main {
   function void repeatWhileHeld() {
     var int delay;
 
-    let delay = 900; // 連続で動き始めるまでの時間(約0.4秒)
+    let delay = 400; // 連続で動き始めるまでの時間(ミリ秒)
     while (Main.isHeld(delay)) {
       do Main.step();
-      let delay = 150; // 次に動くまでの時間(約0.07秒)
+      let delay = 70; // 次に動くまでの時間(ミリ秒)
     }
     return;
   }
 
-  /** duration の間 S2 が押され続けたら true、途中で離されたら false を返す。 */
+  /** duration ミリ秒の間 S2 が押され続けたら true、途中で離されたら false を返す。 */
   function boolean isHeld(int duration) {
     while (duration > 0) {
       if (Keyboard.keyPressed() = 0) {

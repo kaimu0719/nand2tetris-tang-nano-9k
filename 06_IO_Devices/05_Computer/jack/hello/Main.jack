@@ -41,9 +41,9 @@ class Main {
   /** S2が押されて離されるまで待つ。S2はキーボードのbit0につながっている。 */
   function void waitButton() {
     while (Keyboard.keyPressed() = 0) {}
-    do Sys.wait(50); // 接点の振動(チャタリング)を無視する
+    do Sys.wait(20); // 接点の振動(チャタリング)を無視する
     while (~(Keyboard.keyPressed() = 0)) {}
-    do Sys.wait(50);
+    do Sys.wait(20);
     return;
   }
 
