@@ -82,6 +82,40 @@ class Board {
     return;
   }
 
+  /**
+   * そろった行を消して、その上の行を下に詰める。消した行数を返す。
+   * 画面は refresh で更新する。
+   *
+   * 下の行から順に見て、そろっていない行だけを下から詰めて置き直す。
+   *
+   *   from  行      to
+   *   17    A   ->  18
+   *   18    B   ->  19
+   *   19    そろった行(置き直さないので消える)
+   */
+  function int removeFullRows() {
+    var int from, to, removed;
+
+    let from = 19;
+    let to = 19;
+    while (~(from < 0)) {
+      // 両側の壁も1なので、そろった行はすべてのビットが1になる
+      if (~(rows[from] = ~0)) {
+        let rows[to] = rows[from];
+        let to = to - 1;
+      }
+      let from = from - 1;
+    }
+
+    // 詰めて空いた上の行を、空の行にする
+    let removed = to + 1;
+    while (~(to < 0)) {
+      let rows[to] = ~8184;
+      let to = to - 1;
+    }
+    return removed;
+  }
+
   /** 前回から変わったマスだけを描き直す。 */
   function void refresh() {
     var int row, addr;

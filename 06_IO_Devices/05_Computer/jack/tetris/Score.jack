@@ -1,0 +1,60 @@
+/**
+ * 得点と、消した行数。盤面の右側に表示する。
+ */
+class Score {
+
+  static int points;
+  static int lines;
+
+  /** 見出しを表示して、0点から始める。 */
+  function void init() {
+    do Output.moveCursor(10, 24);
+    do Output.printString("SCORE");
+    do Output.moveCursor(13, 24);
+    do Output.printString("LINES");
+    do Score.reset();
+    return;
+  }
+
+  /** 得点と行数を0に戻す。 */
+  function void reset() {
+    let points = 0;
+    let lines = 0;
+    do Score.show();
+    return;
+  }
+
+  /** 一度に count 行(1~4)を消したときの得点を加える。まとめて消すほど、1行あたりの得点が高い。 */
+  function void addLines(int count) {
+    if (count = 1) { let points = points + 10; }
+    if (count = 2) { let points = points + 30; }
+    if (count = 3) { let points = points + 50; }
+    if (count = 4) { let points = points + 80; }
+
+    let lines = lines + count;
+    do Score.show();
+    return;
+  }
+
+  function void show() {
+    do Score.showNumber(11, points);
+    do Score.showNumber(14, lines);
+    return;
+  }
+
+  // 前の数字のほうが桁が多いと残ってしまうので、5桁分を消してから表示する。
+  function void showNumber(int row, int number) {
+    var int i;
+
+    do Output.moveCursor(row, 24);
+    let i = 0;
+    while (i < 5) {
+      do Output.printChar(32); // 空白
+      let i = i + 1;
+    }
+
+    do Output.moveCursor(row, 24);
+    do Output.printInt(number);
+    return;
+  }
+}
