@@ -1,0 +1,115 @@
+/**
+ * tetris: パソコンのキーで遊ぶテトリス。
+ *
+ * 実行方法: 06_IO_Devices/05_Computer で make tetris
+ *
+ * - パソコンのシリアル端末(115200 baud)で、何かキーを押すと始まる。
+ * - a: 左  d: 右  w: 右に回す  s: 1マス下げる (小文字だけ)
+ * - S1を押すとリセットされ、最初からやり直す。
+ *
+ * まだ作っていないもの: そろった行を消す、得点、ゲームオーバーの表示。
+ * ブロックが一番上まで積み上がったら、盤面を空にして続ける。
+ */
+class Main {
+
+  // 最後に1マス落ちてからの時間(ミリ秒)
+  static int elapsed;
+
+  function void main() {
+    // リセットしても画面メモリは消えないので、最初に消す。
+    do Screen.clearScreen();
+    do Board.init();
+    do Piece.init();
+    do Random.init();
+    do Main.showText();
+
+    do Uart.read(); // リセット前に届いていた文字を捨てる
+    do Memory.poke(4096, 63); // 準備完了の合図(LED全点灯)
+    do Main.waitStart();
+
+    let elapsed = 0;
+    do Main.nextPiece();
+    while (true) {
+      do Main.handleKey(Uart.read());
+      do Sys.wait(1);
+      let elapsed = elapsed + 1;
+      if (elapsed > 499) { // 0.5秒ごとに1マス落ちる
+        do Main.fall();
+      }
+    }
+    return;
+  }
+
+  /** キーが押されるまで待つ。待った時間を乱数の種にする。 */
+  function void waitStart() {
+    var int time;
+
+    let time = 0;
+    while (Uart.read() = 0) {
+      let time = time + 1;
+    }
+    do Random.stir(time);
+    return;
+  }
+
+  /** 届いた文字に応じてブロックを動かす。0やほかの文字なら何もしない。 */
+  function void handleKey(char key) {
+    if (key = 0) {
+      return;
+    }
+    do Random.stir(elapsed);
+
+    if (key = 97) { // a: 左
+      do Piece.move(0, -1);
+    }
+    if (key = 100) { // d: 右
+      do Piece.move(0, 1);
+    }
+    if (key = 119) { // w: 回す
+      do Piece.rotate();
+    }
+    if (key = 115) { // s: 下
+      if (Piece.move(1, 0)) {
+        let elapsed = 0;
+      }
+    }
+    return;
+  }
+
+  /** ブロックを1マス落とす。落とせなければその場に固定して、次のブロックを出す。 */
+  function void fall() {
+    let elapsed = 0;
+    if (~Piece.move(1, 0)) {
+      // 落ちている間も盤面に置いてあるので、動かすのをやめるだけで固定される
+      do Main.nextPiece();
+    }
+    return;
+  }
+
+  /** 次のブロックを出す。出す場所が空いていなければ、盤面を空にしてから出す。 */
+  function void nextPiece() {
+    var int kind;
+
+    let kind = Random.nextKind();
+    if (~Piece.spawn(kind)) {
+      do Board.clear();
+      do Piece.spawn(kind);
+    }
+    return;
+  }
+
+  // 盤面の右側に、題名とキーの説明を表示する。
+  function void showText() {
+    do Output.moveCursor(1, 24);
+    do Output.printString("TETRIS");
+    do Output.moveCursor(4, 24);
+    do Output.printString("a <-");
+    do Output.moveCursor(5, 24);
+    do Output.printString("d ->");
+    do Output.moveCursor(6, 24);
+    do Output.printString("w turn");
+    do Output.moveCursor(7, 24);
+    do Output.printString("s down");
+    return;
+  }
+}

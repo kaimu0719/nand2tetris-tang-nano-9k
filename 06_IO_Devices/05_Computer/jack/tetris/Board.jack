@@ -1,0 +1,175 @@
+/**
+ * 横10マス×縦20マスの盤面。
+ *
+ * CPUは画面メモリを読めないので、盤面の状態はRAMに持ち、画面には書くだけにする。
+ *
+ * 【盤面の持ち方】
+ * 1行を1ワードで表す。bit3が左端の列、bit12が右端の列で、1ならブロックがある。
+ * 両側に残った3ビットずつは壁で、常に1にしておく。
+ *
+ *   bit   0  1  2 | 3  4  5  6  7  8  9 10 11 12 | 13 14 15
+ *         壁      | 盤面                         | 壁
+ *
+ * 盤面の下にも、すべてのビットが1の行を3行置いて床にする。
+ * こうすると、ブロックが壁、床、固定されたブロックのどれに当たるかを、
+ * 「行 & ブロック」が0かどうかだけで、まとめて調べられる。
+ *
+ * 【画面での位置】
+ * 1マスは横16ピクセル×縦12ピクセル。横がちょうど1ワードなので、
+ * 1マスを描くときに隣のマスを書き換えてしまうことがない。
+ *
+ *   ワード0     ワード1~10   ワード11    ワード12~14
+ *   左の壁      盤面         右の壁      空き(文字の24~29列目)
+ *
+ * 縦はピクセル行4~243が盤面、244~247が床。
+ */
+class Board {
+
+  // 盤面の状態(盤面20行 + 床3行)。add と remove で書き換える。
+  static Array rows;
+
+  // 画面に描いてある状態(20行)。rows と違うマスだけを描き直すために使う。
+  static Array shown;
+
+  /** 盤面を空にして、壁と床を描く。画面は消去済みであること。 */
+  function void init() {
+    var int i;
+
+    let rows = Array.new(23);
+    let shown = Array.new(20);
+    do Board.clear();
+
+    let i = 0;
+    while (i < 20) {
+      let shown[i] = rows[i];
+      let i = i + 1;
+    }
+
+    do Board.drawWalls();
+    return;
+  }
+
+  /** 盤面のブロックをすべて取り除く。画面は refresh で更新する。 */
+  function void clear() {
+    var int i;
+
+    let i = 0;
+    while (i < 20) {
+      let rows[i] = ~8184; // 8184 = bit3~bit12。盤面だけが0で、壁は1
+      let i = i + 1;
+    }
+    while (i < 23) {
+      let rows[i] = ~0; // 床
+      let i = i + 1;
+    }
+    return;
+  }
+
+  /** row行目の、maskのビットが1の列がすべて空いていれば true を返す。 */
+  function boolean isFree(int row, int mask) {
+    return (rows[row] & mask) = 0;
+  }
+
+  /** row行目の、maskのビットが1の列にブロックを置く。画面は refresh で更新する。 */
+  function void add(int row, int mask) {
+    let rows[row] = rows[row] | mask;
+    return;
+  }
+
+  /** row行目の、maskのビットが1の列からブロックを取り除く。画面は refresh で更新する。 */
+  function void remove(int row, int mask) {
+    let rows[row] = rows[row] & (~mask);
+    return;
+  }
+
+  /** 前回から変わったマスだけを描き直す。 */
+  function void refresh() {
+    var int row, addr;
+
+    let row = 0;
+    let addr = 16449; // 16384 + (4行 * 16ワード) + 左の壁1ワード
+    while (row < 20) {
+      if (~(rows[row] = shown[row])) {
+        do Board.drawRow(addr, shown[row], rows[row]);
+        let shown[row] = rows[row];
+      }
+      let addr = addr + 192; // 12ピクセル行 * 16ワード
+      let row = row + 1;
+    }
+    return;
+  }
+
+  // 1行のうち、before と after で違うマスだけを描く。addrは左端のマスの左上のアドレス。
+  function void drawRow(int addr, int before, int after) {
+    var int bit;
+
+    let bit = 8; // 左端の列
+    while (bit < 8192) {
+      if (~((before & bit) = (after & bit))) {
+        do Board.drawCell(addr, ~((after & bit) = 0));
+      }
+      let addr = addr + 1;
+      let bit = bit + bit;
+    }
+    return;
+  }
+
+  // 1マスを描く。filled が true ならブロック、false なら空白。
+  // 隣のマスとの境目が見えるように、マスの周囲1ピクセルは白のまま残す。
+  function void drawCell(Array addr, boolean filled) {
+    var int pattern, i;
+
+    let pattern = 0;
+    if (filled) {
+      let pattern = 32766; // 0111111111111110
+    }
+
+    // 12ピクセル行のうち、最初と最後の行は常に白なので書かない。
+    let i = 0;
+    while (i < 10) {
+      let addr = addr + 16;
+      let addr[0] = pattern;
+      let i = i + 1;
+    }
+    return;
+  }
+
+  // 盤面を囲む壁と床を、太さ4ピクセルで描く。
+  function void drawWalls() {
+    var Array addr;
+    var int i;
+
+    // 左右の壁(盤面の240行)
+    let addr = 16448; // 16384 + (4行 * 16ワード)
+    let i = 0;
+    while (i < 240) {
+      let addr[0] = ~4095; // 1111000000000000: ワードの右端4ピクセル
+      let addr[11] = 15;   // 0000000000001111: ワードの左端4ピクセル
+      let addr = addr + 16;
+      let i = i + 1;
+    }
+
+    // 床(4行)。addrは壁のすぐ下の行を指している。
+    let i = 0;
+    while (i < 4) {
+      do Board.drawFloorRow(addr);
+      let addr = addr + 16;
+      let i = i + 1;
+    }
+    return;
+  }
+
+  // 床を1ピクセル行だけ描く。両端は壁の外側にはみ出さないようにする。
+  function void drawFloorRow(Array addr) {
+    var int i;
+
+    let addr[0] = ~4095;
+    let i = 1;
+    while (i < 11) {
+      let addr[i] = ~0; // 16ピクセルすべて黒
+      let i = i + 1;
+    }
+    let addr[11] = 15;
+    return;
+  }
+}
