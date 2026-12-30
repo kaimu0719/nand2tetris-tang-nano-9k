@@ -2,12 +2,18 @@ class CodeWriter
   C_PUSH = :C_PUSH
   C_POP  = :C_POP
 
+  # call / return の共通処理のラベル。VMコードから作られるラベルと重ならない名前にする
+  CALL_ROUTINE   = "$$CALL"
+  RETURN_ROUTINE = "$$RETURN"
+
   # 書き込み用のファイルを生成する
   def initialize(output_asm_path)
     @output_file = File.open(output_asm_path, "w")
     @label_seq = 0
     @file_basename = nil
     @current_function = nil
+    @uses_call = false
+    @uses_return = false
   end
 
   def set_file_name(vm_file_path)
@@ -111,124 +117,46 @@ class CodeWriter
   end
 
   # call f nArgs
-  # push return-address
-  # push LSL, ARG, THIS, THAT
-  # ARG = SP - nArgs - 5
-  # LCL = SP
-  # goto f
-  # (return-address)
+  # 呼び出しごとに違う値だけをレジスタに入れて、共通処理(CALL_ROUTINE)にジャンプする
+  # R13 = nArgs + 5
+  # R14 = f のアドレス
+  # D   = return-address
   def write_call(name, n_args)
-    num = n_args.to_i
+    @uses_call = true
     return_label = unique_label("RET")
 
     emit <<~ASM
+      @#{n_args.to_i + 5}
+      D=A
+      @R13
+      M=D
+      @#{name}
+      D=A
+      @R14
+      M=D
       @#{return_label}
       D=A
-      @SP
-      A=M
-      M=D
-      @SP
-      M=M+1
-    ASM
-
-    %w[LCL ARG THIS THAT].each do |segment|
-      emit <<~ASM
-        @#{segment}
-        D=M
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
-    end
-
-    emit <<~ASM
-      @SP
-      D=M
-      @#{num + 5}
-      D=D-A
-      @ARG
-      M=D
-    ASM
-
-    emit <<~ASM
-      @SP
-      D=M
-      @LCL
-      M=D
-    ASM
-
-    emit <<~ASM
-      @#{name}
+      @#{CALL_ROUTINE}
       0;JMP
       (#{return_label})
     ASM
   end
 
   # return コマンド
-  # FRAME = LCL
-  # RET   = *(FRAME - 5)
-  # *ARG  = pop()
-  # SP    = ARG + 1
-  # THAT  = *(FRAME - 1)
-  # THIS  = *(FRAME - 2)
-  # ARG   = *(FRAME - 3)
-  # LCL   = *(FRAME - 4)
-  # goto RET
+  # 処理の内容はどの関数でも同じなので、共通処理(RETURN_ROUTINE)にジャンプするだけでよい
   def write_return
+    @uses_return = true
+
     emit <<~ASM
-      @LCL
-      D=M
-      @R13
-      M=D
-
-      @5
-      A=D-A
-      D=M
-      @R14
-      M=D
-
-      @SP
-      AM=M-1
-      D=M
-      @ARG
-      A=M
-      M=D
-
-      @ARG
-      D=M+1
-      @SP
-      M=D
-
-      @R13
-      AM=M-1
-      D=M
-      @THAT
-      M=D
-
-      @R13
-      AM=M-1
-      D=M
-      @THIS
-      M=D
-
-      @R13
-      AM=M-1
-      D=M
-      @ARG
-      M=D
-
-      @R13
-      AM=M-1
-      D=M
-      @LCL
-      M=D
-
-      @R14
-      A=M
+      @#{RETURN_ROUTINE}
       0;JMP
     ASM
+  end
+
+  # call / return の共通処理を書き込む。すべてのVMコードを変換した後に1回だけ呼ぶ
+  def write_shared_routines
+    write_call_routine if @uses_call
+    write_return_routine if @uses_return
   end
 
   def close
@@ -255,6 +183,130 @@ class CodeWriter
 
     def emit(asm)
       @output_file.write(asm)
+    end
+
+    # call の共通処理
+    # push return-address (Dレジスタに入っている)
+    # push LCL, ARG, THIS, THAT
+    # ARG = SP - R13 (R13 = nArgs + 5)
+    # LCL = SP
+    # goto *R14 (R14 = f のアドレス)
+    def write_call_routine
+      emit "(#{CALL_ROUTINE})\n"
+      emit push_d
+
+      %w[LCL ARG THIS THAT].each do |segment|
+        emit <<~ASM
+          @#{segment}
+          D=M
+        ASM
+        emit push_d
+      end
+
+      emit <<~ASM
+        @R13
+        D=M
+        @SP
+        D=M-D
+        @ARG
+        M=D
+        @SP
+        D=M
+        @LCL
+        M=D
+        @R14
+        A=M
+        0;JMP
+      ASM
+    end
+
+    # return の共通処理
+    # FRAME = LCL
+    # RET   = *(FRAME - 5)
+    # *ARG  = pop()
+    # SP    = ARG + 1
+    # THAT  = *(FRAME - 1)
+    # THIS  = *(FRAME - 2)
+    # ARG   = *(FRAME - 3)
+    # LCL   = *(FRAME - 4)
+    # goto RET
+    def write_return_routine
+      emit <<~ASM
+        (#{RETURN_ROUTINE})
+        @LCL
+        D=M
+        @R13
+        M=D
+
+        @5
+        A=D-A
+        D=M
+        @R14
+        M=D
+
+        @SP
+        AM=M-1
+        D=M
+        @ARG
+        A=M
+        M=D
+
+        @ARG
+        D=M+1
+        @SP
+        M=D
+
+        @R13
+        AM=M-1
+        D=M
+        @THAT
+        M=D
+
+        @R13
+        AM=M-1
+        D=M
+        @THIS
+        M=D
+
+        @R13
+        AM=M-1
+        D=M
+        @ARG
+        M=D
+
+        @R13
+        AM=M-1
+        D=M
+        @LCL
+        M=D
+
+        @R14
+        A=M
+        0;JMP
+      ASM
+    end
+
+    # Dレジスタの値をスタックに push
+    # @SP     SPのアドレスを指定
+    # AM=M+1  SPを+1して、その値をAレジスタにも格納
+    # A=A-1   +1する前のSPが指していたアドレスに戻す
+    # M=D     Dレジスタの値を書き込む
+    def push_d
+      <<~ASM
+        @SP
+        AM=M+1
+        A=A-1
+        M=D
+      ASM
+    end
+
+    # Aレジスタを (base + index) にする。Dレジスタは変更しない
+    # index が1増えるごとに A=A+1 が1命令増えるので、小さい index でだけ使う
+    def address_from_base(base_symbol:, index:)
+      lines = ["@#{base_symbol}"]
+      lines << (index.zero? ? "A=M" : "A=M+1")
+      lines.concat(["A=A+1"] * (index - 1)) if index > 1
+      lines.join("\n") + "\n"
     end
 
     def write_push(segment:, index:)
@@ -298,32 +350,31 @@ class CodeWriter
     end
 
     # push (base + index)
-    # @#{base_symbol} ベースシンボルのアドレスを指定する
-    # D=M             BSのRAMの値をDレジスタに格納する
-    # @#{index}       indexアドレスを指定
-    # A=D+A           BSのアドレスのRAMの値とindexを足した値をAレジスタに格納
-    # D=M             指定したアドレスのRAMの値をDレジスタに格納
-    # @SP             SPのアドレスを指定
-    # A=M             SPのRAMの値をアドレスに指定する
-    # M=D             BSに格納されているアドレスとindexの値を足したRAMの値をSPが指定しているRAMの値に格納
-    # @SP             SPのアドレスを指定
-    # M=M+1           SPの指定先のアドレスを+1にする
+    # index が小さいとき: Aレジスタを直接 (base + index) まで進めて読む
+    # index が大きいとき: Dレジスタを使って base + index を計算する
+    # どちらもDレジスタに読み出した値を push_d でスタックに積む
     def write_push_from_base(base_symbol:, index:)
-      <<~ASM
-        @#{base_symbol}
-        D=M
-        @#{index}
-        A=D+A
-        D=M
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
+      num = index.to_i
+
+      load =
+        if num <= 2
+          address_from_base(base_symbol:, index: num) + "D=M\n"
+        else
+          <<~ASM
+            @#{base_symbol}
+            D=M
+            @#{num}
+            A=D+A
+            D=M
+          ASM
+        end
+
+      load + push_d
     end
 
     # pop -> *(base + index)
+    # index が小さいときは、値をDレジスタに入れたままAレジスタだけで (base+index) に移動できる
+    # index が大きいときは、アドレスの計算にもDレジスタを使うので次の手順になる
     # 1) (base+index) を R13 に退避
     # 2) stack pop を D に入れる
     # 3) *R13 = D
@@ -341,6 +392,12 @@ class CodeWriter
     # A=M             R13のメモリの値をAレジスタに指定(*R13)
     # M=D             R13のポインタ(R13のメモリの値をアドレスとしたメモリ)にDレジスタの値(SPのメモリの値を-1したアドレスのメモリから取り出した値)を格納
     def write_pop_from_base(base_symbol:, index:)
+      num = index.to_i
+
+      if num <= 6
+        return "@SP\nAM=M-1\nD=M\n" + address_from_base(base_symbol:, index: num) + "M=D\n"
+      end
+
       <<~ASM
         @#{base_symbol}
         D=M
@@ -360,23 +417,11 @@ class CodeWriter
     # RAMの位置5~12に直接マッピングされる
     # @#{addr} temp iで(5+i)のアドレスを指定
     # D=M      先ほど指定したアドレスのメモリの値をDレジスタに格納
-    # @SP      SPの値を指定
-    # A=M      SPのメモリの値をAレジスタに格納
-    # M=D      temp iで指定したメモリのRAMの値をSPが指定しているRAMに格納
-    # @SP      SPのアドレスを指定
-    # M=M+1    SPのRAMの値を+1にする
+    # push_d   Dレジスタの値をスタックに積む
     def write_push_temp(index:)
       addr = 5 + index.to_i
 
-      <<~ASM
-        @#{addr}
-        D=M
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
+      "@#{addr}\nD=M\n" + push_d
     end
 
     # RAMの位置5~12に直接マッピングされる
@@ -400,23 +445,9 @@ class CodeWriter
     # THIS/THAT の値をスタックに push
     # @#{symbol} THIS or THATのアドレスを指定
     # D=M        上記で指定したメモリの値をDレジスタに格納
-    # @SP        SPのアドレスを指定
-    # A=M        SPのメモリの値をAレジスタに格納
-    # M=D        SPが指定しているRAMに@#{symbol}で指定した値を格納
-    # @SP        SPのアドレスを指定
-    # M=M+1      SP++
+    # push_d     Dレジスタの値をスタックに積む
     def write_push_pointer(index:)
-      symbol = pointer_symbol(index)
-
-      <<~ASM
-        @#{symbol}
-        D=M
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
+      "@#{pointer_symbol(index)}\nD=M\n" + push_d
     end
 
     # スタックの値を THIS/THAT のRAMに pop
@@ -450,23 +481,9 @@ class CodeWriter
     # push static i: static iで指定した値をスタックにpushする
     # @#{symbol} staticシンボルのアドレスを指定
     # D=M        上記で指定したメモリの値をDレジスタに格納
-    # @SP        スタックポインタのアドレスを指定
-    # A=M        上記で指定したメモリの値をAレジスタに格納
-    # M=D        上記で指定したメモリにstaticシンボルのRAMのデータを格納
-    # @SP        SPのアドレスを指定
-    # M=M+1      SP++
+    # push_d     Dレジスタの値をスタックに積む
     def write_push_static(index:)
-      symbol = static_symbol(index)
-
-      <<~ASM
-        @#{symbol}
-        D=M
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
+      "@#{static_symbol(index)}\nD=M\n" + push_d
     end
 
     # pop static i: スタックの値をstatic iで指定したアドレスにpopする
@@ -495,39 +512,35 @@ class CodeWriter
     # メモリセグメント: constant
     # constant i の定数iをpushする。
     #
-    # @{i}  constant i で指定されたiのアドレスを指定する
-    # D=A   Dレジスタに定数iの値を書き込む
-    # @SP   スタックポインタのアドレス[0]を指定する
-    # A=M   スタックポインタのRAMの値をAレジスタに格納する 
-    # M=D   指定したアドレスのRAMにDレジスタの値(定数i)を書き込む
-    # @SP   スタックポインタのアドレスを再度指定する
-    # M=M+1 スタックポインタのRAMの値を+1する
+    # 0 と 1 はC命令だけで書き込めるので、Dレジスタを使わずに直接書き込む
+    # それ以外は @{i} と D=A で定数iをDレジスタに入れて push_d でスタックに積む
     def write_constant(index:)
-      <<~ASM
-        @#{index}
-        D=A
-        @SP
-        A=M
-        M=D
-        @SP
-        M=M+1
-      ASM
+      num = index.to_i
+
+      if num <= 1
+        <<~ASM
+          @SP
+          AM=M+1
+          A=A-1
+          M=#{num}
+        ASM
+      else
+        "@#{num}\nD=A\n" + push_d
+      end
     end
 
     # 整数の加算: x + y
     # @SP    スタックポインタのアドレスを指定(yのアドレスの+1のアドレスを指定している)
     # AM=M-1 スタックポインタのアドレスのRAMの値を-1してそれをアドレスレジスタとスタックポインタのRAMに書き込む(yのアドレスを指定してそれをSPとAレジスタに保存)
     # D=M    スタックポインタのRAMの値をデータレジスタに書き込む（Dレジスタにyの値を保存する）
-    # @SP    スタックポインタのアドレス[0]を指定する
-    # A=M-1  スタックポインタのRAMの値を-1した値(これがxのアドレス値)をアドレスレジスタに書き込む(SPのRAMの値を-1することでxのアドレスを指定することができる)
+    # A=A-1  Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる(@SP を指定し直す必要がない)
     # M=D+M  データレジスタの値とRAMの値を加算してRAMに書き込む(xのアドレスのRAMの値をDレジスタの値yを加算してxのアドレスのRAMに値を書き込む)
     def write_add
       <<~ASM
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         M=D+M
       ASM
     end
@@ -538,8 +551,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         M=M-D
       ASM
     end
@@ -557,8 +569,7 @@ class CodeWriter
     # @SP       SPのアドレスを指定(yのアドレスの+1のアドレスを指定している)
     # AM=M-1    SPのアドレス[0]のRAMの値を-1してそれをAレジスタとSPのRAMに書き込む(yのアドレスを指定してそのアドレスをSPのRAMとAレジスタに保存)
     # D=M       yのRAMの値をDレジスタに格納する
-    # @SP       SPのアドレスを再指定(先ほどはyのAレジスタを指定していたので、それをSPのアドレス指定[0]に戻す)
-    # A=M-1     SPのRAMの値を-1して、それをAレジスタに格納する(これによってAレジスタはxのアドレスを指定していることになる)
+    # A=A-1     Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる
     # D=M-D     xのアドレスのRAMの値とDレジスタの値(これはyの値)の差を出してDレジスタに格納する(x-y)
     # @EQ_TRUE  EQ_TRUEというシンボル定数のアドレスを指定する(これはシンボルテーブルに格納されているアドレスが指定されている)
     # D;JEQ     x-yの値が0だった場合にEQ_TRUEのアドレスにジャンプする
@@ -582,8 +593,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         D=M-D
         @#{true_label}
         D;JEQ
@@ -607,8 +617,7 @@ class CodeWriter
     # @SP       SPのアドレスを指定
     # AM=M-1    SPのRAMの値を-1してRAMとAレジスタに値を格納する
     # D=M       yのRAMの値をDレジスタに格納する
-    # @SP       SPのアドレスを指定
-    # A=M-1     SPのRAMの値を-1してAレジスタに格納する
+    # A=A-1     Aレジスタはyのアドレスを指しているので、-1するとxのアドレスになる
     # D=M-D     (x - y)の計算を行い結果をDレジスタに格納する
     # @LT_TRUE  LT_TRUEのアドレスを指定する
     # D;JLT     D < 0 だったらLT_TRUEのアドレスにジャンプする
@@ -632,8 +641,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         D=M-D
         @#{true_label}
         D;JLT
@@ -661,8 +669,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         D=M-D
         @#{true_label}
         D;JGT
@@ -688,8 +695,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         M=D&M
       ASM
     end
@@ -700,8 +706,7 @@ class CodeWriter
         @SP
         AM=M-1
         D=M
-        @SP
-        A=M-1
+        A=A-1
         M=D|M
       ASM
     end

@@ -14,29 +14,77 @@ class VMTranslator
       code_writer = CodeWriter.new(out_path.to_s)
 
       code_writer.write_init
+      reachable = reachable_functions(vm_files)
 
       vm_files.each do |vm|
         code_writer.set_file_name(vm.to_s)
-        translate_file(vm.to_s, code_writer)
+        translate_file(vm.to_s, code_writer, reachable)
       end
 
+      code_writer.write_shared_routines
       code_writer.close
     else
       out_path = @path.sub_ext(".asm")
       code_writer = CodeWriter.new(out_path.to_s)
       code_writer.set_file_name(@path.to_s)
       translate_file(@path.to_s, code_writer)
+      code_writer.write_shared_routines
       code_writer.close
     end
   end
 
   private
 
-    def translate_file(vm_file_path, code_writer)
+    # Sys.init から call をたどって、実際に呼ばれる関数名の一覧を返す
+    # Sys.init がない場合は、どこから実行されるか分からないので nil(すべて出力する)を返す
+    def reachable_functions(vm_files)
+      calls = {}
+
+      vm_files.each do |vm|
+        parser = Parser.new(vm.to_s)
+        function = nil
+
+        while parser.has_more_lines?
+          parser.advance
+
+          case parser.command_type
+          when Parser::C_FUNCTION
+            function = parser.arg1
+            calls[function] = []
+          when Parser::C_CALL
+            calls[function] << parser.arg1 if function
+          end
+        end
+      end
+
+      return nil unless calls.key?("Sys.init")
+
+      reachable = {}
+      queue = ["Sys.init"]
+
+      until queue.empty?
+        name = queue.pop
+        next if reachable[name] || !calls.key?(name)
+
+        reachable[name] = true
+        queue.concat(calls[name])
+      end
+
+      reachable
+    end
+
+    # reachable を渡すと、そこに含まれない関数は出力しない
+    def translate_file(vm_file_path, code_writer, reachable = nil)
       parser = Parser.new(vm_file_path)
+      skipping = false
 
       while parser.has_more_lines?
         parser.advance
+
+        if reachable && parser.command_type == Parser::C_FUNCTION
+          skipping = !reachable[parser.arg1]
+        end
+        next if skipping
 
         case parser.command_type
         when Parser::C_PUSH, Parser::C_POP
