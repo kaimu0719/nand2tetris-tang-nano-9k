@@ -1,0 +1,166 @@
+/**
+ *  数学関数のライブラリ。
+ *  全ての関数はO(n)で動作する。nは2の補数整数の表現に使われるビット数
+ *  (Hackコンピュータでは16)。
+ *  Jackコンパイラは乗算と除算を、このクラスのOS関数呼び出しで実装する。
+ */
+class Math {
+    static int n;             // 2の補数整数の表現に使われるビット数
+    static Array powersOfTwo; // 2^0, 2^1, 2^2,..., 2^(n-1) を格納する
+
+    // Mathライブラリを初期化する。
+    function void init() {
+      var int i;
+      let n = 16;
+
+      // powersOfTwo[0] = 1 (2進: 0000000000000001)
+      // powersOfTwo[1] = 2 (2進: 0000000000000010)
+      // powersOfTwo[2] = 3 (2進: 0000000000000100)
+      // ...
+      // powersOfTwo[15] = 16 (2進: 1000000000000000)
+      // 各要素はi番目のビットだけが1で、他は全て0の数であり、これを「ビットマスク」と呼びます。
+      // 任意の数とビットマスクで&(AND)を取ると、そのビットだけを取り出せるという仕組みです。
+      // 例: x = 13(1101)のビット2を調べたい。
+      //   1101 (x=13)
+      // & 0100 (powersOfTwo[2]=4)
+      // ------
+      //   0100 → 0ではない → ビット2は1だ!
+      let powersOfTwo = Array.new(n);
+      let powersOfTwo[0] = 1;
+      let i = 1;
+      while (i < n) {
+        let powersOfTwo[i] = powersOfTwo[i - 1] + powersOfTwo[i - 1];
+        let i = i + 1;
+      }
+      return;
+    }
+
+    /** xのi番目のビットが1ならtrue、そうでなければfalseを返す。 */
+    function boolean bit(int x, int i) {
+      return ~((x & powersOfTwo[i]) = 0);
+    }
+
+    /** xとyの積を返す。
+     *  Jackコンパイラが式中の乗算演算子'*'を検出すると、
+     *  このメソッドを呼び出して処理する。
+     *  したがって、Jackではx * yとMath.multiply(x,y)は同じ値を返す。 */
+    function int multiply(int x, int y) {
+      var int sum, shiftedX, i;
+      let sum = 0;
+      let shiftedX = x;
+      let i = 0;
+      while (i < n) {
+        if (Math.bit(y, i)) {
+          let sum = sum + shiftedX;
+        }
+        let shiftedX = shiftedX + shiftedX;
+        let i = i + 1;
+      }
+      return sum;
+    }
+
+    /** x / y の整数部分を返す。
+     *  Jackコンパイラが式中の除算演算子'/'を検出すると、
+     *  このメソッドを呼び出して処理する。
+     *  したがって、x/yとMath.divide(x,y)は同じ値を返す。
+     *
+     *  【divideHelper が存在している理由】
+     *  再帰アルゴリズムの本体は「非負整数」を前提としている。
+     *  符号処理（絶対値変換）は最初の1回だけ行う必要があるが、
+     *  divide(x, y) が自分自身を呼ぶと毎回符号処理が走ってしまう。
+     *  これを避けるため、divide() は符号処理と結果の符号反転を担い、
+     *  実際の再帰計算は非負整数専用の divideHelper() に委譲する。 */
+    function int divide(int x, int y) {
+      var int q;
+
+      // 絶対値に変換して計算し、符号は後で付ける
+      let q = Math.divideHelper(Math.abs(x), Math.abs(y));
+
+      // xとyの符号が異なる場合は結果を負にする
+      if (((x < 0) & (y > 0)) | ((x > 0) & (y < 0))) {
+        return -q;
+      }
+      return q;
+    }
+
+    /** x / y の整数部分を返す（x, yは非負整数）。divide()からのみ呼ばれる。
+     *
+     *  【オーバーフロー検出】
+     *  再帰のたびにyを2倍していくため、やがて16ビットの上限を超えて
+     *  yが負の数になる（オーバーフロー）。
+     *  (y < 0) をチェックすることでこれを検出し、再帰を打ち切る。 */
+    function int divideHelper(int x, int y) {
+      var int q;
+
+      // yがxより大きい、またはyがオーバーフローして負になった場合は0を返す
+      if ((y > x) | (y < 0)) {
+        return 0;
+      }
+
+      // yを2倍して再帰し、商 q を求める
+      let q = Math.divideHelper(x, y + y);
+
+      // 余りを見て 2*q か 2*q+1 を返す
+      if ((x - (2 * q * y)) < y) {
+        return 2 * q;
+      } else {
+        return 2 * q + 1;
+      }
+    }
+
+    /** xの平方根の整数部分を返す。 */
+    function int sqrt(int x) {
+      // y: ビットを1つ確定するたびに更新される
+      // j: 今どのビット位置を調べているかのインデックス
+      // candidate: 「このビットを1にしたら答えはいくつになるか」という候補値
+      // candidateSq: candidateの2乗。x以下かどうか比較するために必要
+      var int y, j, candidate, candidateSq;
+      let y = 0;
+
+      // Hackは16ビットの整数。sqrt(x)の結果は最大でsqrt(32767)≈181
+      // 181を2進数で表すと10110101 → 8ビットで表現できる
+      // つまり答えのビット数は n/2 = 8 ビット。最上位は 2^7 = 128 の位
+      // だから j=7 から始める
+      let j = (n / 2) - 1;
+
+      // j=7からj=0まで全ビットを調べ終えたら終了したい。
+      // Jackには >= がないため ~(j < 0) で j >= 0 を表現している。
+      while (~(j < 0)) {
+        // 「今のビット位置 j を1にしたら答えはいくつになるか？」を計算する。
+        let candidate = y + powersOfTwo[j];
+        let candidateSq = candidate * candidate;
+
+        // オーバーフロー対策: candidateSq > 0
+        // candidateSq <= x の本来の条件: ~(candidateSq > x)
+        if ((candidateSq > 0) & (~(candidateSq > x))) {
+          let y = candidate;
+        }
+        let j = j - 1;
+      }
+      return y;
+    }
+
+    /** 大きい方の値を返す。 */
+    function int max(int a, int b) {
+        if (a > b) {
+            return a;
+        }
+        return b;
+    }
+
+    /** 小さい方の値を返す。 */
+    function int min(int a, int b) {
+        if (a < b) {
+            return a;
+        }
+        return b;
+    }
+
+    /** xの絶対値を返す。 */
+    function int abs(int x) {
+        if (x < 0) {
+            return -x;
+        }
+        return x;
+    }
+}

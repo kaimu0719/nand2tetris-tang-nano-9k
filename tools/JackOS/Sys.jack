@@ -1,0 +1,71 @@
+/**
+ * プログラム実行に関わる各種サービスを提供するライブラリ。
+ */
+class Sys {
+
+  /**
+    * OS全体の初期化を行い、Main.main() を呼び出す。
+    *
+    * 初期化順序は依存関係に基づいて決まる:
+    * 1. Memory   - 他の全クラスがメモリ確保(Array.new等)を使うため最初に初期化する
+    * 2. Math     - 乗算・除算を提供する。Screen や Output が内部で利用する
+    * 3. Screen   - Mathの乗除算を使って座標計算を行う
+    * 4. Output   - Screen を使って文字を描画する
+    * 5. Keyboard - 依存関係は少ないが、OS全体が揃ってから初期化する
+    */
+  function void init() {
+    do Memory.init();
+    do Math.init();
+    do Screen.init();
+    do Output.init();
+    do Keyboard.init();
+
+    // OS の初期化完了後、ユーザプログラムのエントリポイントを呼び出す
+    do Main.main();
+
+    // Main.main() から戻ってきた場合は停止する
+    do Sys.halt();
+    return;
+  }
+
+  /**
+    * プログラムの実行を停止する。
+    * 無限ループにより、以降の命令が実行されないようにする。
+    */
+  function void halt() {
+    while (true) {
+    }
+    return;
+  }
+
+  /**
+    * おおよそ duration ミリ秒待機してから返る。
+    *
+    * Hack エミュレータはクロック速度が一定ではないため、
+    * ループ回数で時間を近似する。内側のループが約1ms相当。
+    * (キャリブレーション値: 内ループ 100回 ≈ 1ms)
+    */
+  function void wait(int duration) {
+    var int i, j;
+    let i = 0;
+    while (i < duration) {
+      let j = 0;
+      while (j < 100) {
+        let j = j + 1;
+      }
+      let i = i + 1;
+    }
+    return;
+  }
+
+  /**
+    * "ERR<errorCode>" の形式でエラーコードをスクリーンに表示し、
+    * プログラムの実行を停止する。
+    */
+  function void error(int errorCode) {
+    do Output.printString("ERR");
+    do Output.printInt(errorCode);
+    do Sys.halt();
+    return;
+  }
+}
